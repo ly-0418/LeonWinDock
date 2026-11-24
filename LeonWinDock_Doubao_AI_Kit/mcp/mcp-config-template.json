@@ -1,0 +1,27 @@
+{
+  "note": "模板，不是可直接导入的豆包配置。只填写可信服务商提供的真实地址和认证信息。",
+  "connectors": [
+    {
+      "name": "GitHub",
+      "purpose": "仓库、Issue、Pull Request 管理",
+      "endpoint": "",
+      "transport": "按服务商文档",
+      "auth": "由豆包连接器授权流程或服务商文档确定",
+      "recommended_scope": "仅授权目标仓库所需权限"
+    },
+    {
+      "name": "Microsoft Learn",
+      "purpose": "官方技术文档检索",
+      "endpoint": "",
+      "transport": "按服务商文档",
+      "auth": "优先只读"
+    },
+    {
+      "name": "Local Project Tools",
+      "purpose": "仅在豆包当前版本支持可信本机工具接入时使用",
+      "endpoint": "",
+      "transport": "以客户端支持为准；不要假设支持本地 stdio",
+      "auth": "仅限本机、最小目录权限、命令确认"
+    }
+  ]
+}
