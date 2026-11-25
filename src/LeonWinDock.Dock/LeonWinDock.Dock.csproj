@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
+    <RootNamespace>LeonWinDock.Dock</RootNamespace>
+    <AssemblyName>LeonWinDock.Dock</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\LeonWinDock.Core\LeonWinDock.Core.csproj" />
+    <ProjectReference Include="..\LeonWinDock.Platform.Windows\LeonWinDock.Platform.Windows.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- 测试需要直接构造内部输入模型、交互控制器与适配器，纯逻辑验证不依赖真实桌面。 -->
+    <InternalsVisibleTo Include="LeonWinDock.Dock.Tests" />
+    <InternalsVisibleTo Include="LeonWinDock.Platform.Windows.IntegrationTests" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
+    <RootNamespace>LeonWinDock.Shell</RootNamespace>
+    <AssemblyName>LeonWinDock.Shell</AssemblyName>
+    <Platforms>x64;ARM64</Platforms>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\LeonWinDock.Core\LeonWinDock.Core.csproj" />
+    <ProjectReference Include="..\LeonWinDock.Platform.Windows\LeonWinDock.Platform.Windows.csproj" />
+    <ProjectReference Include="..\LeonWinDock.Dock\LeonWinDock.Dock.csproj" />
+    <ProjectReference Include="..\LeonWinDock.TopBar\LeonWinDock.TopBar.csproj" />
+    <ProjectReference Include="..\LeonWinDock.Controls\LeonWinDock.Controls.csproj" />
+    <ProjectReference Include="..\LeonWinDock.Themes\LeonWinDock.Themes.csproj" />
+  </ItemGroup>
+</Project>

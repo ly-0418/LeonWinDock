@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
+    <RootNamespace>LeonWinDock.Controls</RootNamespace>
+    <AssemblyName>LeonWinDock.Controls</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\LeonWinDock.Core\LeonWinDock.Core.csproj" />
+    <ProjectReference Include="..\LeonWinDock.Platform.Windows\LeonWinDock.Platform.Windows.csproj" />
+  </ItemGroup>
+</Project>

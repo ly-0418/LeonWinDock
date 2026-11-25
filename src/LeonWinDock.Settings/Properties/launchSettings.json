@@ -1,0 +1,10 @@
+{
+  "profiles": {
+    "LeonWinDock.Settings (Package)": {
+      "commandName": "MsixPackage"
+    },
+    "LeonWinDock.Settings (Unpackaged)": {
+      "commandName": "Project"
+    }
+  }
+}

@@ -4,6 +4,9 @@ obj/
 out/
 artifacts/
 
+# 测试输出
+TestResults/
+
 # Visual Studio / VS Code
 .vs/
 *.user
@@ -24,6 +27,7 @@ packages/
 # 日志与临时文件
 *.log
 *.tmp
+*.temp
 *.bak
 Thumbs.db
 .DS_Store

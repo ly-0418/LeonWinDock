@@ -1,0 +1,38 @@
+using LeonWinDock.Dock;
+using Xunit;
+
+namespace LeonWinDock.Dock.Tests;
+
+/// <summary>
+/// 与 Dock 默认配置一致的布局与交互控制器，记录每次目标缩放、点击与右键菜单请求。
+/// 纯逻辑，不创建窗口，不依赖桌面会话；供输入模型与输入适配器的测试共用。
+/// </summary>
+internal sealed class DockInputHarness : IDisposable
+{
+    public static DockLayout Layout { get; } = DockLayout.Arrange(DockLayoutOptions.Default, 8, 620f, 80f);
+
+    public DockInteractionState State { get; } = new(DockLayoutOptions.Default);
+
+    public List<(int Index, float Scale)> Applied { get; } = [];
+
+    public List<int> Invoked { get; } = [];
+
+    public int ContextMenus { get; private set; }
+
+    public DockInteractionController Controller { get; }
+
+    public DockInputHarness()
+    {
+        Controller = new DockInteractionController(
+            Layout,
+            State,
+            new DockAnimationTiming(),
+            (index, scale, _) => Applied.Add((index, scale)));
+        State.ItemInvoked += Invoked.Add;
+        State.ContextMenuRequested += () => ContextMenus++;
+    }
+
+    public bool Process(in DockPointerEvent input) => Controller.Process(input);
+
+    public void Dispose() => Controller.Dispose();
+}
