@@ -120,7 +120,8 @@ public class DockPointerInputTests
         Assert.False(input.Process(At(DockPointerAction.Move, 2)));
 
         Assert.Equal(2, input.State.HoveredIndex);
-        Assert.Equal(new[] { (2, HoverScale) }, input.Applied.ToArray());
+        Assert.Equal(HoverScale, input.Applied.Single(entry => entry.Index == 2).ScaleX);
+        Assert.Contains(input.Applied, entry => entry.Index != 2 && entry.ScaleX > 1f);
     }
 
     [Fact]
@@ -135,7 +136,8 @@ public class DockPointerInputTests
 
         Assert.Equal(-1, input.State.HoveredIndex);
         Assert.Equal(-1, input.State.PressedIndex);
-        Assert.Equal(new[] { (3, HoverScale), (3, 1f) }, input.Applied.ToArray());
+        Assert.Equal(1f, input.Applied.Last(entry => entry.Index == 3).ScaleX);
+        Assert.All(input.Controller.CurrentTargets, target => Assert.True(target.IsDefault));
         Assert.Empty(input.Invoked);
     }
 
@@ -152,7 +154,7 @@ public class DockPointerInputTests
         Assert.Equal(-1, input.State.HoveredIndex);
         foreach (var index in new[] { 3, 5 })
         {
-            Assert.Equal(1f, input.Applied.Last(entry => entry.Index == index).Scale);
+            Assert.Equal(1f, input.Applied.Last(entry => entry.Index == index).ScaleX);
         }
 
         Assert.Empty(input.Invoked);
@@ -225,7 +227,8 @@ public class DockPointerInputTests
         Assert.Equal(-1, input.State.PressedIndex);
         Assert.False(input.State.IsDragging);
         Assert.Equal(4, input.State.HoveredIndex);
-        Assert.Equal(1f, input.Applied.Last(entry => entry.Index == 2).Scale);
+        Assert.Equal(DockItemState.Normal, input.State.GetState(2));
+        Assert.True(input.Applied.Last(entry => entry.Index == 2).ScaleX < input.Applied.Last(entry => entry.Index == 4).ScaleX);
     }
 
     [Fact]
@@ -264,8 +267,8 @@ public class DockPointerInputTests
         // 捕获丢失之后迟到的抬起不能算作点击。
         Assert.True(input.Process(At(DockPointerAction.LeftRelease, 6)));
         Assert.Empty(input.Invoked);
-        Assert.Equal(1f, input.Applied.Last(entry => entry.Index == 2).Scale);
-        Assert.Equal(1f, input.Applied.Last(entry => entry.Index == 6).Scale);
+        Assert.Equal(1f, input.Applied.Last(entry => entry.Index == 2).ScaleX);
+        Assert.Equal(1f, input.Applied.Last(entry => entry.Index == 6).ScaleX);
     }
 
     [Fact]

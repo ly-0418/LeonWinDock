@@ -16,6 +16,23 @@ public class DockIntegrationTests
     private static DockOptions TestOptions =>
         new() { WindowTitle = "LeonWinDock.Dock 集成测试（自动关闭）", TopMost = false };
 
+    private static DockLayout TestLayout { get; } =
+        DockLayout.Arrange(DockLayoutOptions.Default, 8, 620f, 80f);
+
+    private static DockModule StartVisibleDock()
+    {
+        var dock = new DockModule(TestOptions);
+        dock.StartAsync(CancellationToken.None).GetAwaiter().GetResult();
+        dock.Show();
+        Assert.True(dock.GetDiagnostics().IsWindowVisible);
+        return dock;
+    }
+
+    private static DockPointerEvent IslandMove(float x, float y)
+        => DockPointerEvent.At(DockPointerAction.Move, x, y, DockPointerOrigin.IslandPointerSource);
+
+    private static float RowY => TestLayout.ItemBounds(0).CenterY;
+
     [DesktopFact]
     public void CreatesWindowAndCompositionThenReleasesOnStop()
     {
@@ -124,6 +141,225 @@ public class DockIntegrationTests
                 // 启动失败后模块不应被标记为已启动：再次启动走的是同一条失败路径，而不是“已启动”。
                 Assert.ThrowsAny<ArgumentException>(
                     () => dock.StartAsync(CancellationToken.None).GetAwaiter().GetResult());
+            }
+            finally
+            {
+                dock.Dispose();
+            }
+        });
+    }
+
+    [DesktopFact]
+    public void DockModuleJellyHoverDrivesVisibleDockAndDisablesStartupFallback()
+    {
+        DesktopTestRunner.Run(() =>
+        {
+            var dock = StartVisibleDock();
+            try
+            {
+                var centerX = TestLayout.ItemBounds(3).CenterX;
+                Assert.True(dock.InjectIslandPointerForTest(IslandMove(centerX, RowY)));
+
+                var diagnostics = dock.GetDiagnostics();
+                Assert.Equal(3, diagnostics.HoveredIndex);
+                Assert.True(diagnostics.IslandInputObserved);
+                Assert.False(diagnostics.IsWindowMessageFallbackActive);
+                Assert.True(diagnostics.IsJellyActive);
+
+                var center = diagnostics.JellyTargets[3];
+                Assert.InRange(center.ScaleX, 1.29f, 1.31f);
+                Assert.InRange(center.ScaleY, 1.34f, 1.36f);
+                Assert.True(MathF.Abs(center.OffsetX) < 0.5f);
+                Assert.True(MathF.Abs(center.OffsetY) < 0.1f);
+                Assert.True(dock.IsItemJellyAnimatingForTest(3));
+                Assert.True(dock.IsItemJellyAnimatingForTest(2));
+                Assert.True(dock.IsItemJellyAnimatingForTest(4));
+            }
+            finally
+            {
+                dock.StopAsync(CancellationToken.None).GetAwaiter().GetResult();
+                dock.Dispose();
+            }
+        });
+    }
+
+    [DesktopFact]
+    public void DockModuleJellyNeighborDeformationUsesSignedOffsets()
+    {
+        DesktopTestRunner.Run(() =>
+        {
+            var dock = StartVisibleDock();
+            try
+            {
+                var centerX = TestLayout.ItemBounds(4).CenterX;
+                Assert.True(dock.InjectIslandPointerForTest(IslandMove(centerX, RowY)));
+
+                var targets = dock.GetDiagnostics().JellyTargets;
+                Assert.True(targets[4].ScaleX > 1.2f);
+                Assert.True(targets[3].ScaleX > 1f);
+                Assert.True(targets[5].ScaleX > 1f);
+                Assert.True(targets[3].OffsetX > 0f);
+                Assert.True(targets[5].OffsetX < 0f);
+                Assert.Equal(0f, targets[3].OffsetY);
+                Assert.Equal(0f, targets[5].OffsetY);
+            }
+            finally
+            {
+                dock.StopAsync(CancellationToken.None).GetAwaiter().GetResult();
+                dock.Dispose();
+            }
+        });
+    }
+
+    [DesktopFact]
+    public void DockModuleJellyPointerSweepRemainsContinuousAcrossAllItems()
+    {
+        DesktopTestRunner.Run(() =>
+        {
+            var dock = StartVisibleDock();
+            try
+            {
+                foreach (var index in Enumerable.Range(0, TestLayout.ItemCount))
+                {
+                    var centerX = TestLayout.ItemBounds(index).CenterX;
+                    Assert.True(dock.InjectIslandPointerForTest(IslandMove(centerX, RowY)));
+
+                    var diagnostics = dock.GetDiagnostics();
+                    Assert.Equal(index, diagnostics.HoveredIndex);
+                    Assert.True(diagnostics.IsJellyActive);
+                    var target = diagnostics.JellyTargets[index];
+                    Assert.True(float.IsFinite(target.ScaleX));
+                    Assert.True(float.IsFinite(target.ScaleY));
+                    Assert.True(float.IsFinite(target.OffsetX));
+                    Assert.True(float.IsFinite(target.OffsetY));
+                }
+            }
+            finally
+            {
+                dock.StopAsync(CancellationToken.None).GetAwaiter().GetResult();
+                dock.Dispose();
+            }
+        });
+    }
+
+    [DesktopFact]
+    public void DockModuleJellyReverseKeepsLatestTarget()
+    {
+        DesktopTestRunner.Run(() =>
+        {
+            var dock = StartVisibleDock();
+            try
+            {
+                var x3 = TestLayout.ItemBounds(3).CenterX;
+                var x4 = TestLayout.ItemBounds(4).CenterX;
+                Assert.True(dock.InjectIslandPointerForTest(IslandMove(x3, RowY)));
+                var target3 = dock.GetDiagnostics().JellyTargets[3];
+                Assert.True(target3.ScaleX > 1.2f);
+
+                Assert.True(dock.InjectIslandPointerForTest(IslandMove(x4, RowY)));
+                var after4 = dock.GetDiagnostics().JellyTargets;
+                Assert.True(after4[4].ScaleX > 1.2f);
+                Assert.True(after4[3].ScaleX < target3.ScaleX);
+
+                Assert.True(dock.InjectIslandPointerForTest(IslandMove(x3, RowY)));
+                var after3 = dock.GetDiagnostics().JellyTargets;
+                Assert.True(after3[3].ScaleX > 1.2f);
+                Assert.Equal(3, dock.GetDiagnostics().HoveredIndex);
+                Assert.True(dock.IsItemJellyAnimatingForTest(3));
+            }
+            finally
+            {
+                dock.StopAsync(CancellationToken.None).GetAwaiter().GetResult();
+                dock.Dispose();
+            }
+        });
+    }
+
+    [DesktopFact]
+    public void DockModuleJellyLeaveRestoresWholeField()
+    {
+        DesktopTestRunner.Run(() =>
+        {
+            var dock = StartVisibleDock();
+            try
+            {
+                Assert.True(dock.InjectIslandPointerForTest(
+                    IslandMove(TestLayout.ItemBounds(3).CenterX, RowY)));
+                Assert.True(dock.InjectIslandPointerForTest(
+                    DockPointerEvent.WithoutPosition(DockPointerAction.Leave, DockPointerOrigin.IslandPointerSource)));
+
+                var diagnostics = dock.GetDiagnostics();
+                Assert.Equal(-1, diagnostics.HoveredIndex);
+                Assert.False(diagnostics.IsJellyActive);
+                Assert.All(diagnostics.JellyTargets, target => Assert.True(target.IsDefault));
+                Assert.True(dock.IsItemJellyAnimatingForTest(3));
+            }
+            finally
+            {
+                dock.StopAsync(CancellationToken.None).GetAwaiter().GetResult();
+                dock.Dispose();
+            }
+        });
+    }
+
+    [DesktopFact]
+    public void DockModuleJellyEdgeHoverStaysInsideLogicalRow()
+    {
+        DesktopTestRunner.Run(() =>
+        {
+            var dock = StartVisibleDock();
+            try
+            {
+                var left = TestLayout.RowLeft + 0.5f;
+                var right = TestLayout.RowRight - 0.5f;
+                Assert.True(dock.InjectIslandPointerForTest(IslandMove(left, RowY)));
+                Assert.Equal(0, dock.GetDiagnostics().HoveredIndex);
+
+                Assert.True(dock.InjectIslandPointerForTest(IslandMove(right, RowY)));
+                Assert.Equal(7, dock.GetDiagnostics().HoveredIndex);
+
+                var targets = dock.GetDiagnostics().JellyTargets;
+                Assert.All(targets, target =>
+                {
+                    Assert.True(float.IsFinite(target.ScaleX));
+                    Assert.True(float.IsFinite(target.ScaleY));
+                    Assert.True(float.IsFinite(target.OffsetX));
+                    Assert.True(float.IsFinite(target.OffsetY));
+                });
+            }
+            finally
+            {
+                dock.StopAsync(CancellationToken.None).GetAwaiter().GetResult();
+                dock.Dispose();
+            }
+        });
+    }
+
+    [DesktopFact]
+    public void DockModuleCloseReleasesVisibleJellyResources()
+    {
+        DesktopTestRunner.Run(() =>
+        {
+            var dock = StartVisibleDock();
+            var handle = dock.GetDiagnostics().WindowHandle;
+            try
+            {
+                Assert.True(dock.InjectIslandPointerForTest(
+                    IslandMove(TestLayout.ItemBounds(5).CenterX, RowY)));
+                Assert.True(dock.IsItemJellyAnimatingForTest(5));
+
+                dock.StopAsync(CancellationToken.None).GetAwaiter().GetResult();
+                var stopped = dock.GetDiagnostics();
+                Assert.False(dock.IsStarted);
+                Assert.False(stopped.IsWindowCreated);
+                Assert.False(stopped.IsCompositionAttached);
+                Assert.False(stopped.IsPointerInputAttached);
+                Assert.Equal(0, stopped.WindowHandle);
+                Assert.Empty(stopped.JellyTargets);
+                Assert.False(dock.IsItemJellyAnimatingForTest(5));
+                Assert.False(dock.InjectIslandPointerForTest(
+                    IslandMove(TestLayout.ItemBounds(5).CenterX, RowY)));
+                Assert.False(Native.IsWindow(handle));
             }
             finally
             {
@@ -340,12 +576,12 @@ public class DockIntegrationTests
             var state = new DockInteractionState(DockLayoutOptions.Default);
             var invoked = new List<int>();
             state.ItemInvoked += invoked.Add;
-            var applied = new List<(int Index, float Scale)>();
+            var applied = new List<(int Index, DockJellyTarget Target)>();
             using var controller = new DockInteractionController(
                 layout,
                 state,
                 new DockAnimationTiming(),
-                (index, scale, _) => applied.Add((index, scale)));
+                (index, target, _) => applied.Add((index, target)));
             var scale = Native.GetDpiForWindow(host.Window.Handle) / 96f;
             using var coordinator = new DockInputCoordinator(controller, host.Window, scale, null);
 
@@ -430,10 +666,283 @@ public class DockIntegrationTests
         });
     }
 
+    [DesktopFact]
+    public void JellyAnimationCanBeRetargetedRepeatedlyAndStopsCleanly()
+    {
+        DesktopTestRunner.Run(() =>
+        {
+            // 在真实合成对象上连续替换包含 Scale 与 Offset 的动画组：
+            // 每次重定向都必须从当前视觉状态继续，停止后不残留动画组。
+            using var host = NativeWindowHost.Create(new WindowOptions { Width = 48, Height = 48 });
+            using var composition = new CompositionHost();
+            composition.Attach(host.Window.Handle);
+            composition.Resize(48f, 48f);
+
+            var node = composition.CreateRoundedRectangle(48f, 48f, 12f, new RgbaColor(64, 120, 216, 255));
+            node.SetBounds(0f, 0f, 48f, 48f);
+            node.SetCenterPoint(24f, 48f);
+            composition.Root.AddChild(node);
+            try
+            {
+                for (var i = 0; i < 80; i++)
+                {
+                    var scale = i % 2 == 0 ? 1.3f : 1f;
+                    var offset = i % 2 == 0 ? 5f : 0f;
+                    node.StartJellyAnimation(
+                        scale,
+                        i % 2 == 0 ? 1.35f : 1f,
+                        offset,
+                        0f,
+                        TimeSpan.FromMilliseconds(i % 2 == 0 ? 170 : 140));
+                    Assert.True(node.IsJellyAnimating);
+                }
+
+                node.StartJellyAnimation(1.12f, 1.06f, -2f, 0f, TimeSpan.FromMilliseconds(1));
+                Assert.True(node.IsJellyAnimating);
+
+                node.StopJellyAnimation();
+                Assert.False(node.IsJellyAnimating);
+
+                node.SetScale(1.1f, 1.1f);
+                node.SetBounds(0f, 0f, 48f, 48f);
+                Assert.False(node.IsJellyAnimating);
+            }
+            finally
+            {
+                node.Dispose();
+            }
+        });
+    }
+
+    [DesktopFact]
+    public void JellyAnimationStopReusesResourcesAndDisposeIsIdempotent()
+    {
+        DesktopTestRunner.Run(() =>
+        {
+            using var host = NativeWindowHost.Create(new WindowOptions { Width = 48, Height = 48 });
+            using var composition = new CompositionHost();
+            composition.Attach(host.Window.Handle);
+            composition.Resize(48f, 48f);
+
+            var node = composition.CreateRoundedRectangle(48f, 48f, 12f, new RgbaColor(64, 120, 216, 255));
+            node.SetBounds(0f, 0f, 48f, 48f);
+            node.SetCenterPoint(24f, 48f);
+            composition.Root.AddChild(node);
+
+            node.StartJellyAnimation(1.3f, 1.35f, 4.5f, 0f, TimeSpan.FromMilliseconds(170));
+            Assert.True(node.IsJellyAnimating);
+            node.StopJellyAnimation();
+            Assert.False(node.IsJellyAnimating);
+
+            // 停止后同一个节点仍可重新创建完整动画组，随后 Dispose 必须可重复调用。
+            node.StartJellyAnimation(1.1f, 1.05f, -2f, 0f, TimeSpan.FromMilliseconds(120));
+            Assert.True(node.IsJellyAnimating);
+            node.Dispose();
+            Assert.False(node.IsJellyAnimating);
+            node.Dispose();
+
+            Assert.Throws<ObjectDisposedException>(() =>
+                node.StartJellyAnimation(1f, 1f, 0f, 0f, TimeSpan.FromMilliseconds(100)));
+        });
+    }
+
+    [DesktopFact]
+    public void JellyHoverAffectsNeighborIconsInRealComposition()
+    {
+        DesktopTestRunner.Run(() =>
+        {
+            using var scene = new JellyVisualScene();
+            Assert.True(scene.MoveToItem(3));
+            var targets = scene.Targets;
+
+            Assert.Equal(8, scene.Visuals.ItemCount);
+            Assert.True(scene.Visuals.IsItemJellyAnimating(3));
+            Assert.True(scene.Visuals.IsItemJellyAnimating(2));
+            Assert.True(scene.Visuals.IsItemJellyAnimating(4));
+            Assert.InRange(targets[3].ScaleX, 1.29f, 1.31f);
+            Assert.InRange(targets[3].ScaleY, 1.34f, 1.36f);
+            Assert.True(targets[2].ScaleX > targets[2].ScaleY);
+            Assert.True(targets[4].ScaleX > targets[4].ScaleY);
+            Assert.True(targets[2].OffsetX > 0f);
+            Assert.True(targets[4].OffsetX < 0f);
+        });
+    }
+
+    [DesktopFact]
+    public void JellyMovementRetargetsContinuouslyInRealComposition()
+    {
+        DesktopTestRunner.Run(() =>
+        {
+            using var scene = new JellyVisualScene();
+            Assert.True(scene.MoveToItem(3));
+            var first = scene.Targets;
+
+            Assert.True(scene.MoveToItem(4));
+            var second = scene.Targets;
+
+            Assert.InRange(second[4].ScaleX, 1.29f, 1.31f);
+            Assert.InRange(second[3].ScaleX, 1.0f, 1.12f);
+            Assert.True(second[3].ScaleX < first[3].ScaleX);
+            Assert.True(scene.Visuals.IsItemJellyAnimating(3));
+            Assert.True(scene.Visuals.IsItemJellyAnimating(4));
+
+            // 快速在相邻图标间重定向：不重置控制器，也不清空整场作用。
+            for (var i = 0; i < 120; i++)
+            {
+                Assert.True(scene.MoveToItem(i % 2 == 0 ? 3 : 4));
+            }
+
+            var rapid = scene.Targets;
+            Assert.True(scene.Controller.IsJellyActive);
+            Assert.True(rapid[3].Influence > 0.3f || rapid[4].Influence > 0.3f);
+        });
+    }
+
+    [DesktopFact]
+    public void JellyLeaveRestoresAllIconsInRealComposition()
+    {
+        DesktopTestRunner.Run(() =>
+        {
+            using var scene = new JellyVisualScene();
+            Assert.True(scene.MoveToItem(4));
+            Assert.True(scene.Controller.IsJellyActive);
+
+            scene.Leave();
+
+            Assert.False(scene.Controller.IsJellyActive);
+            Assert.All(scene.Targets, target => Assert.True(target.IsDefault));
+            Assert.True(scene.Visuals.IsItemJellyAnimating(4));
+        });
+    }
+
+    [DesktopFact]
+    public void JellyEdgeHoverDoesNotClipInRealComposition()
+    {
+        DesktopTestRunner.Run(() =>
+        {
+            using var scene = new JellyVisualScene();
+            var layout = scene.Layout;
+
+            Assert.True(scene.MoveToX(layout.RowLeft + 0.5f));
+            var left = scene.Targets;
+            var leftVisualEdge = layout.ItemBounds(0).CenterX + left[0].OffsetX
+                - (layout.ItemSize * left[0].ScaleX / 2f);
+            Assert.True(leftVisualEdge >= layout.RowLeft);
+
+            Assert.True(scene.MoveToX(layout.RowRight - 0.5f));
+            var right = scene.Targets;
+            var rightVisualEdge = layout.ItemBounds(7).CenterX + right[7].OffsetX
+                + (layout.ItemSize * right[7].ScaleX / 2f);
+            Assert.True(rightVisualEdge <= layout.RowRight);
+
+            Assert.True(left[0].ScaleX > 1.2f);
+            Assert.True(right[7].ScaleX > 1.2f);
+        });
+    }
+
+    [DesktopFact]
+    public void JellyRapidPointerMovementRemainsStableAndReleases()
+    {
+        DesktopTestRunner.Run(() =>
+        {
+            using var scene = new JellyVisualScene();
+            var layout = scene.Layout;
+            var y = layout.ItemBounds(0).CenterY;
+
+            for (var i = 0; i < 300; i++)
+            {
+                var x = layout.RowLeft + ((layout.RowRight - layout.RowLeft) * (i % 29) / 29f);
+                Assert.True(scene.MoveToX(x, y));
+            }
+
+            Assert.True(scene.Controller.IsJellyActive);
+            scene.Leave();
+            Assert.False(scene.Controller.IsJellyActive);
+            Assert.All(scene.Targets, target => Assert.True(target.IsDefault));
+
+            // 释放后再创建一次，验证真实合成视觉树的创建/释放路径可重复。
+            scene.Dispose();
+            using var second = new JellyVisualScene();
+            Assert.True(second.MoveToItem(5));
+            Assert.True(second.Visuals.IsItemJellyAnimating(5));
+        });
+    }
+
+    private sealed class JellyVisualScene : IDisposable
+    {
+        private readonly NativeWindowHost _host;
+        private readonly CompositionHost _composition;
+        private bool _disposed;
+
+        public JellyVisualScene()
+        {
+            Layout = DockLayout.Arrange(DockLayoutOptions.Default, 8, 620f, 80f);
+            _host = NativeWindowHost.Create(new WindowOptions { Width = 620, Height = 80 });
+            _composition = new CompositionHost();
+            _composition.Attach(_host.Window.Handle);
+            _composition.Resize(620f, 80f);
+            Visuals = DockVisualTree.Create(_composition, Layout, DockTheme.Default, 26f);
+            State = new DockInteractionState(DockLayoutOptions.Default);
+            Controller = new DockInteractionController(
+                Layout,
+                State,
+                new DockAnimationTiming(),
+                Visuals.SetItemJellyTarget);
+        }
+
+        public DockLayout Layout { get; }
+
+        public DockVisualTree Visuals { get; }
+
+        public DockInteractionState State { get; }
+
+        public DockInteractionController Controller { get; }
+
+        public DockJellyTarget[] Targets => Controller.CurrentTargets.ToArray();
+
+        public bool MoveToItem(int index)
+        {
+            return MoveToX(Layout.ItemBounds(index).CenterX, Layout.ItemBounds(index).CenterY);
+        }
+
+        public bool MoveToX(float x, float? y = null)
+        {
+            return Controller.Process(DockPointerEvent.At(
+                DockPointerAction.Move,
+                x,
+                y ?? Layout.ItemBounds(0).CenterY,
+                DockPointerOrigin.Synthetic));
+        }
+
+        public void Leave()
+        {
+            Controller.Process(DockPointerEvent.WithoutPosition(DockPointerAction.Leave, DockPointerOrigin.Synthetic));
+        }
+
+        public void Dispose()
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            Controller.Dispose();
+            Visuals.Dispose();
+            _composition.Dispose();
+            _host.Dispose();
+        }
+    }
+
     private static void Post(nint handle, uint message, DockRect point, float scale)
     {
-        var x = (int)MathF.Round(DipScale.ToPixels(point.CenterX, scale));
-        var y = (int)MathF.Round(DipScale.ToPixels(point.CenterY, scale));
+        PostAt(handle, message, point.CenterX, point.CenterY, scale);
+    }
+
+    private static void PostAt(nint handle, uint message, float xDip, float yDip, float scale)
+    {
+        var x = (int)MathF.Round(DipScale.ToPixels(xDip, scale));
+        var y = (int)MathF.Round(DipScale.ToPixels(yDip, scale));
         var lParam = (nint)(((y & 0xFFFF) << 16) | (x & 0xFFFF));
         Assert.True(Native.PostMessageW(handle, message, 0, lParam));
     }

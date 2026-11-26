@@ -215,9 +215,9 @@ public class DockPointerAdapterTests
 
     private static nint MakeParam(int x, int y) => (nint)(((y & 0xFFFF) << 16) | (x & 0xFFFF));
 
-    private static List<string> Normalize(List<(int Index, float Scale)> applied)
+    private static List<string> Normalize(List<(int Index, float ScaleX)> applied)
     {
         // 窗口消息路径的坐标经过像素取整，命中同一图标即可；这里只比较项目与目标缩放。
-        return applied.ConvertAll(entry => $"{entry.Index}:{entry.Scale:0.000}");
+        return applied.ConvertAll(entry => $"{entry.Index}:{entry.ScaleX:0.000}");
     }
 }

@@ -89,7 +89,7 @@ public class DockInputHandoffTests
 
         Assert.True(input.Process(At(DockPointerAction.LeftRelease, 2, DockPointerOrigin.IslandPointerSource)));
         Assert.Empty(input.Invoked);
-        Assert.Equal(1f, input.Applied.Last(entry => entry.Index == 2).Scale);
+        Assert.Equal(1f, input.Applied.Last(entry => entry.Index == 2).ScaleX);
     }
 
     [Fact]
@@ -101,7 +101,7 @@ public class DockInputHandoffTests
         Assert.True(input.Process(At(DockPointerAction.Move, 6, DockPointerOrigin.IslandPointerSource)));
 
         Assert.Equal(6, input.State.HoveredIndex);
-        Assert.Equal(1.3f, input.Applied.Last(entry => entry.Index == 6).Scale);
+        Assert.Equal(1.3f, input.Applied.Last(entry => entry.Index == 6).ScaleX);
     }
 
     [Fact]

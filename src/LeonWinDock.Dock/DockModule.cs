@@ -177,11 +177,11 @@ public sealed class DockModule : IModule, IDisposable
 
     /// <summary>返回当前运行状态快照，可从任意线程调用。</summary>
     public DockDiagnostics GetDiagnostics()
-    {
-        var window = _window;
+    {        var window = _window;
         var composition = _composition;
         var layout = _layout;
         var state = _state;
+        var controller = _controller;
 
         return new DockDiagnostics
         {
@@ -205,8 +205,30 @@ public sealed class DockModule : IModule, IDisposable
             ItemSizeDip = layout?.ItemSize ?? 0f,
             PanelWidthDip = layout?.PanelWidth ?? 0f,
             PanelHeightDip = layout?.PanelHeight ?? 0f,
+            PointerXDip = controller?.PointerXDip ?? float.NaN,
+            IsJellyActive = controller?.IsJellyActive ?? false,
+            JellyTargets = controller is null ? Array.Empty<DockJellyTarget>() : controller.CurrentTargets.ToArray(),
         };
     }
+
+    /// <summary>
+    /// 仅供完整模块测试：通过正式的内容区指针协同器注入一个已经是 DIP 的事件。
+    /// 不改变默认生产输入路径，也不启用第二条输入适配器。
+    /// </summary>
+    internal bool InjectIslandPointerForTest(in DockPointerEvent input)
+    {
+        if (_disposed || _stopped || _inputRouting is null)
+        {
+            return false;
+        }
+
+        _inputRouting.HandleIslandInput(input);
+        return true;
+    }
+
+    /// <summary>仅供完整模块测试：读取指定项目是否仍有 Jelly 动画在运行。</summary>
+    internal bool IsItemJellyAnimatingForTest(int index)
+        => _visuals?.IsItemJellyAnimating(index) ?? false;
 
     public void Dispose()
     {
@@ -258,7 +280,15 @@ public sealed class DockModule : IModule, IDisposable
             state.ItemInvoked += OnItemInvoked;
             state.ContextMenuRequested += OnContextMenuRequested;
 
-            var controller = new DockInteractionController(layout, state, _options.Animation, visuals.SetItemScaleTarget);
+            var jelly = new DockJellyModel(
+                layout,
+                DockJellyParameters.Default with { PressScale = _options.Layout.PressScale });
+            var controller = new DockInteractionController(
+                layout,
+                state,
+                _options.Animation,
+                visuals.SetItemJellyTarget,
+                jelly);
 
             // 真实鼠标输入只来自合成内容区的指针源，它是正常运行时的唯一来源。
             // 桥接连接后仍有约 180～240 ms 的输入空窗，因此默认模式在显示窗口后临时启用窗口消息回退：

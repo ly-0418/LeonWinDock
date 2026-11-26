@@ -65,4 +65,13 @@ public sealed record DockDiagnostics
 
     /// <summary>面板高度，DIP。</summary>
     public float PanelHeightDip { get; init; }
+
+    /// <summary>最近一次有效指针事件的 X 坐标，DIP；没有坐标时为 NaN。</summary>
+    public float PointerXDip { get; init; } = float.NaN;
+
+    /// <summary>当前是否仍有非默认的 Jelly 目标。</summary>
+    public bool IsJellyActive { get; init; }
+
+    /// <summary>当前 Jelly 目标快照；顺序与项目列表一致。</summary>
+    public IReadOnlyList<DockJellyTarget> JellyTargets { get; init; } = Array.Empty<DockJellyTarget>();
 }

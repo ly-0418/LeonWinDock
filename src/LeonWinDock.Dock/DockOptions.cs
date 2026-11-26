@@ -17,12 +17,19 @@ public sealed record DockAnimationTiming
     /// <summary>抬起：回到悬停尺寸。</summary>
     public TimeSpan Release { get; init; } = TimeSpan.FromMilliseconds(160);
 
+    /// <summary>Jelly 作用场跟随指针移动时的平滑时长。</summary>
+    public TimeSpan JellyTracking { get; init; } = TimeSpan.FromMilliseconds(170);
+
+    /// <summary>指针离开或捕获丢失后，整场 Jelly 形变恢复基础状态的时长。</summary>
+    public TimeSpan JellyReturn { get; init; } = TimeSpan.FromMilliseconds(220);
+
     /// <summary>默认动画时长。</summary>
     public static DockAnimationTiming Default { get; } = new();
 
     internal void Validate()
     {
-        if (HoverEnter <= TimeSpan.Zero || HoverLeave <= TimeSpan.Zero || Press <= TimeSpan.Zero || Release <= TimeSpan.Zero)
+        if (HoverEnter <= TimeSpan.Zero || HoverLeave <= TimeSpan.Zero || Press <= TimeSpan.Zero || Release <= TimeSpan.Zero
+            || JellyTracking <= TimeSpan.Zero || JellyReturn <= TimeSpan.Zero)
         {
             throw new ArgumentException("动画时长必须为正数。", nameof(HoverEnter));
         }

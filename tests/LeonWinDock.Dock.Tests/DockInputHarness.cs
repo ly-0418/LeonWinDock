@@ -13,7 +13,9 @@ internal sealed class DockInputHarness : IDisposable
 
     public DockInteractionState State { get; } = new(DockLayoutOptions.Default);
 
-    public List<(int Index, float Scale)> Applied { get; } = [];
+    public List<(int Index, float ScaleX)> Applied { get; } = [];
+
+    public List<(int Index, DockJellyTarget Target)> AppliedTargets { get; } = [];
 
     public List<int> Invoked { get; } = [];
 
@@ -21,13 +23,18 @@ internal sealed class DockInputHarness : IDisposable
 
     public DockInteractionController Controller { get; }
 
-    public DockInputHarness()
+    public DockInputHarness(DockJellyModel? jelly = null)
     {
         Controller = new DockInteractionController(
             Layout,
             State,
             new DockAnimationTiming(),
-            (index, scale, _) => Applied.Add((index, scale)));
+            (index, target, _) =>
+            {
+                Applied.Add((index, target.ScaleX));
+                AppliedTargets.Add((index, target));
+            },
+            jelly);
         State.ItemInvoked += Invoked.Add;
         State.ContextMenuRequested += () => ContextMenus++;
     }
