@@ -27,6 +27,18 @@ public sealed class CompositionVisualNode : IDisposable
     private float _scaleAnimationFrom = 1f;
     private float _scaleAnimationTo = 1f;
     private double _scaleAnimationDurationMilliseconds;
+    private CompositionAnimationGroup? _jellyAnimationGroup;
+    private CompositionScopedBatch? _jellyAnimationBatch;
+    private long _jellyAnimationGeneration;
+    private long _jellyAnimationBatchGeneration;
+    private long _jellyAnimationStartedAt;
+    private JellyVisualState _jellyAnimationFrom = JellyVisualState.Identity;
+    private JellyVisualState _jellyAnimationTo = JellyVisualState.Identity;
+    private JellyVisualState _jellySettledState = JellyVisualState.Identity;
+    private double _jellyAnimationDurationMilliseconds;
+    private bool _jellyHasSettledState;
+    private Vector3 _baseScale = Vector3.One;
+    private Vector3 _baseOffset = Vector3.Zero;
     private CompositionVisualNode? _parent;
     private bool _disposed;
 
@@ -69,6 +81,9 @@ public sealed class CompositionVisualNode : IDisposable
 
     /// <summary>缩放动画是否已启动且尚未被停止或替换。</summary>
     public bool IsScaleAnimating => _scaleAnimation is not null;
+
+    /// <summary>Jelly 动画是否已启动且尚未自然完成、停止或被替换。</summary>
+    public bool IsJellyAnimating => _jellyAnimationGroup is not null;
 
     internal Visual Native => _visual;
 
@@ -125,8 +140,14 @@ public sealed class CompositionVisualNode : IDisposable
             throw new ArgumentOutOfRangeException(nameof(width), "视觉对象宽高必须为正数。");
         }
 
+        if (_jellyAnimationGroup is not null || _jellyHasSettledState)
+        {
+            ReleaseJellyAnimation(resetToBase: true);
+        }
+
         _visual.Size = new Vector2(width, height);
-        _visual.Offset = new Vector3(x, y, 0f);
+        _baseOffset = new Vector3(x, y, 0f);
+        _visual.Offset = _baseOffset;
     }
 
     /// <summary>设置透明度，取值范围 0 到 1。</summary>
@@ -177,8 +198,10 @@ public sealed class CompositionVisualNode : IDisposable
             throw new ArgumentOutOfRangeException(nameof(scaleX), "缩放系数必须为正数。");
         }
 
+        ReleaseJellyAnimation(resetToBase: true);
         ReleaseScaleAnimation();
-        _visual.Scale = new Vector3(scaleX, scaleY, 1f);
+        _baseScale = new Vector3(scaleX, scaleY, 1f);
+        _visual.Scale = _baseScale;
     }
 
     /// <summary>设置缩放与旋转的中心点。</summary>
@@ -214,6 +237,7 @@ public sealed class CompositionVisualNode : IDisposable
 
         _scaleEasing ??= _compositor.CreateCubicBezierEasingFunction(new Vector2(0.2f, 0.9f), new Vector2(0.3f, 1f));
 
+        ReleaseJellyAnimation(resetToBase: true);
         var currentScale = CurrentScale();
         var animation = _compositor.CreateVector3KeyFrameAnimation();
         animation.Duration = duration;
@@ -231,13 +255,117 @@ public sealed class CompositionVisualNode : IDisposable
         _scaleAnimationDurationMilliseconds = duration.TotalMilliseconds;
     }
 
-    /// <summary>停止缩放动画并把缩放恢复为 1。</summary>
+    /// <summary>
+    /// 以同一缓动进度同时把 ScaleX、ScaleY 与 OffsetX、OffsetY 过渡到目标值。
+    /// <para>
+    /// 动画被替换时先用 <see cref="JellyAnimationTimeline"/> 推算当前显示状态，并把同一时刻的
+    /// Scale 与 Offset 一起写入新动画的 0f 关键帧，保证四个属性在同一时间基准上连续重定向。
+    /// 使用 <see cref="CompositionAnimationGroup"/> 让两组关键帧在同一帧开始。
+    /// </para>
+    /// </summary>
+    public void StartJellyAnimation(
+        float targetScaleX,
+        float targetScaleY,
+        float targetOffsetX,
+        float targetOffsetY,
+        TimeSpan duration)
+    {
+        ThrowIfDisposed();
+        ThrowIfWrongThread();
+        if (!float.IsFinite(targetScaleX) || targetScaleX <= 0f
+            || !float.IsFinite(targetScaleY) || targetScaleY <= 0f)
+        {
+            throw new ArgumentOutOfRangeException(nameof(targetScaleX), "缩放系数必须是有限正数。");
+        }
+
+        if (!float.IsFinite(targetOffsetX) || !float.IsFinite(targetOffsetY))
+        {
+            throw new ArgumentOutOfRangeException(nameof(targetOffsetX), "偏移必须是有限值。");
+        }
+
+        if (duration <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(duration), "动画时长必须为正数。");
+        }
+
+        _scaleEasing ??= _compositor.CreateCubicBezierEasingFunction(new Vector2(0.2f, 0.9f), new Vector2(0.3f, 1f));
+
+        var current = CurrentVisualState();
+        var target = new JellyVisualState(
+            targetScaleX,
+            targetScaleY,
+            _baseOffset.X + targetOffsetX,
+            _baseOffset.Y + targetOffsetY);
+
+        var scaleAnimation = _compositor.CreateVector3KeyFrameAnimation();
+        scaleAnimation.Duration = duration;
+        scaleAnimation.Target = "Scale";
+        scaleAnimation.InsertKeyFrame(0f, new Vector3(current.ScaleX, current.ScaleY, 1f));
+        scaleAnimation.InsertKeyFrame(1f, new Vector3(target.ScaleX, target.ScaleY, 1f), _scaleEasing);
+
+        var offsetAnimation = _compositor.CreateVector3KeyFrameAnimation();
+        offsetAnimation.Duration = duration;
+        offsetAnimation.Target = "Offset";
+        offsetAnimation.InsertKeyFrame(0f, new Vector3(current.OffsetX, current.OffsetY, 0f));
+        offsetAnimation.InsertKeyFrame(1f, new Vector3(target.OffsetX, target.OffsetY, 0f), _scaleEasing);
+
+        var group = _compositor.CreateAnimationGroup();
+        group.Add(scaleAnimation);
+        group.Add(offsetAnimation);
+
+        // Scale 组会接管旧的单一缩放动画；先停止旧动画，避免两条动画同时写 Scale。
+        ReleaseScaleAnimation();
+        RetireJellyAnimation();
+
+        var batch = _compositor.CreateScopedBatch(CompositionBatchTypes.Animation);
+        var generation = _jellyAnimationGeneration;
+        _jellyAnimationGroup = group;
+        _jellyAnimationBatch = batch;
+        _jellyAnimationBatchGeneration = generation;
+        _jellyHasSettledState = false;
+        _jellySettledState = JellyVisualState.Identity;
+        _jellyAnimationStartedAt = Stopwatch.GetTimestamp();
+        _jellyAnimationFrom = current;
+        _jellyAnimationTo = target;
+        _jellyAnimationDurationMilliseconds = duration.TotalMilliseconds;
+
+        batch.Completed += OnJellyBatchCompleted;
+        try
+        {
+            _visual.StartAnimationGroup(group);
+            batch.End();
+        }
+        catch
+        {
+            batch.Completed -= OnJellyBatchCompleted;
+            _jellyAnimationBatch = null;
+            _jellyAnimationGroup = null;
+            _jellyAnimationDurationMilliseconds = 0;
+            _jellyAnimationFrom = JellyVisualState.Identity;
+            _jellyAnimationTo = JellyVisualState.Identity;
+            batch.Dispose();
+            group.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>停止 Jelly 动画并把项目恢复到基础缩放、基础偏移。</summary>
+    public void StopJellyAnimation()
+    {
+        ThrowIfDisposed();
+        ThrowIfWrongThread();
+        ReleaseJellyAnimation(resetToBase: true);
+    }
+
+    /// <summary>停止缩放与 Jelly 动画，并把缩放和偏移恢复为基础状态。</summary>
     public void StopScaleAnimation()
     {
         ThrowIfDisposed();
         ThrowIfWrongThread();
+        ReleaseJellyAnimation(resetToBase: true);
         ReleaseScaleAnimation();
-        _visual.Scale = Vector3.One;
+        _baseScale = Vector3.One;
+        _visual.Scale = _baseScale;
     }
 
     /// <summary>把子节点添加到容器顶部。</summary>
@@ -305,6 +433,7 @@ public sealed class CompositionVisualNode : IDisposable
             _container.Children.RemoveAll();
         }
 
+        ReleaseJellyAnimation(resetToBase: false);
         ReleaseScaleAnimation();
         _scaleEasing?.Dispose();
         _scaleEasing = null;
@@ -322,19 +451,130 @@ public sealed class CompositionVisualNode : IDisposable
     }
 
     /// <summary>替换动画时推算当前显示值：没有动画在运行时就是属性上的基础缩放。</summary>
-    private float CurrentScale()
+    private float CurrentScale() => CurrentVisualState().ScaleX;
+
+    private JellyVisualState CurrentVisualState()
     {
-        if (_scaleAnimation is null)
+        if (_jellyAnimationGroup is not null)
         {
-            return _visual.Scale.X;
+            var elapsedMilliseconds = (Stopwatch.GetTimestamp() - _jellyAnimationStartedAt) * 1000.0 / Stopwatch.Frequency;
+            return JellyAnimationTimeline.Evaluate(
+                _jellyAnimationFrom,
+                _jellyAnimationTo,
+                elapsedMilliseconds,
+                _jellyAnimationDurationMilliseconds);
         }
 
-        var elapsedMilliseconds = (Stopwatch.GetTimestamp() - _scaleAnimationStartedAt) * 1000.0 / Stopwatch.Frequency;
-        return ScaleAnimationTimeline.Evaluate(
-            _scaleAnimationFrom,
-            _scaleAnimationTo,
-            elapsedMilliseconds,
-            _scaleAnimationDurationMilliseconds);
+        if (_jellyHasSettledState)
+        {
+            // 动画自然结束后仍以目标值作为下一次重定向的起点，不能回落到基础尺寸。
+            return _jellySettledState;
+        }
+
+        if (_scaleAnimation is not null)
+        {
+            var elapsedMilliseconds = (Stopwatch.GetTimestamp() - _scaleAnimationStartedAt) * 1000.0 / Stopwatch.Frequency;
+            var scale = ScaleAnimationTimeline.Evaluate(
+                _scaleAnimationFrom,
+                _scaleAnimationTo,
+                elapsedMilliseconds,
+                _scaleAnimationDurationMilliseconds);
+            return new JellyVisualState(scale, scale, _baseOffset.X, _baseOffset.Y);
+        }
+
+        return new JellyVisualState(_baseScale.X, _baseScale.Y, _baseOffset.X, _baseOffset.Y);
+    }
+
+    private void RetireJellyAnimation()
+    {
+        // 重定向路径不能调用 StopAnimationGroup：停止会先把属性写回基础值，造成一帧跳变。
+        // 这里只断开旧批次通知并释放旧动画组，新动画随后从当前时间线状态接管同一组属性。
+        _jellyAnimationDurationMilliseconds = 0;
+        _jellyAnimationGeneration++;
+        _jellyHasSettledState = false;
+        _jellySettledState = JellyVisualState.Identity;
+
+        var batch = DetachJellyBatch();
+        batch?.Dispose();
+
+        var previousGroup = _jellyAnimationGroup;
+        _jellyAnimationGroup = null;
+        _jellyAnimationFrom = JellyVisualState.Identity;
+        _jellyAnimationTo = JellyVisualState.Identity;
+        previousGroup?.Dispose();
+    }
+
+    private void ReleaseJellyAnimation(bool resetToBase)
+    {
+        _jellyAnimationDurationMilliseconds = 0;
+        _jellyAnimationGeneration++;
+        _jellyHasSettledState = false;
+        _jellySettledState = JellyVisualState.Identity;
+
+        var batch = DetachJellyBatch();
+        batch?.Dispose();
+
+        var group = _jellyAnimationGroup;
+        _jellyAnimationGroup = null;
+        _jellyAnimationFrom = JellyVisualState.Identity;
+        _jellyAnimationTo = JellyVisualState.Identity;
+        if (group is not null)
+        {
+            _visual.StopAnimationGroup(group);
+            group.Dispose();
+        }
+
+        if (resetToBase)
+        {
+            _visual.Scale = _baseScale;
+            _visual.Offset = _baseOffset;
+        }
+    }
+
+    private CompositionScopedBatch? DetachJellyBatch()
+    {
+        var batch = _jellyAnimationBatch;
+        _jellyAnimationBatch = null;
+        if (batch is not null)
+        {
+            batch.Completed -= OnJellyBatchCompleted;
+        }
+
+        return batch;
+    }
+
+    private void OnJellyBatchCompleted(
+        object sender,
+        CompositionBatchCompletedEventArgs args)
+    {
+        if (sender is not CompositionScopedBatch batch)
+        {
+            return;
+        }
+
+        if (_disposed
+            || !ReferenceEquals(batch, _jellyAnimationBatch)
+            || _jellyAnimationBatchGeneration != _jellyAnimationGeneration)
+        {
+            // 旧动画的完成通知不能动当前动画：只释放它自己的批次对象。
+            batch.Completed -= OnJellyBatchCompleted;
+            batch.Dispose();
+            return;
+        }
+
+        var group = _jellyAnimationGroup;
+        _jellyAnimationBatch = null;
+        _jellyAnimationGroup = null;
+        _jellyAnimationGeneration++;
+        _jellySettledState = _jellyAnimationTo;
+        _jellyHasSettledState = true;
+        _jellyAnimationDurationMilliseconds = 0;
+        _jellyAnimationFrom = JellyVisualState.Identity;
+        _jellyAnimationTo = JellyVisualState.Identity;
+
+        batch.Completed -= OnJellyBatchCompleted;
+        group?.Dispose();
+        batch.Dispose();
     }
 
     private void ReleaseScaleAnimation()
