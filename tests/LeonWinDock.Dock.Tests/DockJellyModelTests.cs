@@ -9,7 +9,6 @@ namespace LeonWinDock.Dock.Tests;
 /// </summary>
 public class DockJellyModelTests
 {
-    private const float Epsilon = 1e-5f;
     private static readonly DockLayout Layout = DockInputHarness.Layout;
     private static readonly DockJellyModel Model = new(Layout);
 
@@ -62,19 +61,24 @@ public class DockJellyModelTests
     }
 
     [Fact]
-    public void NeighborDeformationIsNonUniformAndPulledTowardPointer()
+    public void NeighborScalesUseEqualIncrementRatioAndYieldOutward()
     {
         var centerIndex = 4;
         var left = Model.EvaluateItem(centerIndex - 1, Layout.ItemBounds(centerIndex).CenterX);
         var right = Model.EvaluateItem(centerIndex + 1, Layout.ItemBounds(centerIndex).CenterX);
 
-        // 邻居横向放大明显强于纵向，并且朝中心方向位移。
-        Assert.True(left.ScaleX - 1f > (left.ScaleY - 1f) * 2f);
-        Assert.True(right.ScaleX - 1f > (right.ScaleY - 1f) * 2f);
-        Assert.True(left.OffsetX > 0f);
-        Assert.True(right.OffsetX < 0f);
-        Assert.InRange(left.OffsetX, 1f, 5f);
-        Assert.InRange(right.OffsetX, -5f, -1f);
+        // X/Y 使用同一权重和固定增量比：邻居也保持 1.30 比 1.35 的纵横增量关系。
+        Assert.Equal(
+            (left.ScaleY - 1f) / (left.ScaleX - 1f),
+            (right.ScaleY - 1f) / (right.ScaleX - 1f),
+            3);
+        Assert.Equal(0.35f / 0.30f, (left.ScaleY - 1f) / (left.ScaleX - 1f), 3);
+
+        // 邻居向波峰外侧让位：左邻向左，右邻向右。
+        Assert.True(left.OffsetX < 0f);
+        Assert.True(right.OffsetX > 0f);
+        Assert.InRange(MathF.Abs(left.OffsetX), 0.1f, 6f);
+        Assert.InRange(MathF.Abs(right.OffsetX), 0.1f, 6f);
     }
 
     [Fact]
@@ -126,27 +130,41 @@ public class DockJellyModelTests
     }
 
     [Fact]
-    public void LeftEdgeNeverPushesTheIconOutsideTheHitRow()
+    public void FirstItemAtCenterReachesFullPeakAndMayExtendPastRow()
     {
-        var targets = Evaluate(Layout.RowLeft + 0.1f);
+        var layout = DockLayout.ArrangeDockBar(DockLayoutOptions.Default, 8);
+        var model = new DockJellyModel(layout);
+        var targets = new DockJellyTarget[layout.ItemCount];
+        model.Evaluate(layout.ItemBounds(0).CenterX, -1, targets);
         var first = targets[0];
-        var halfWidth = Layout.ItemSize * first.ScaleX / 2f;
-        var left = Layout.ItemBounds(0).CenterX + first.OffsetX - halfWidth;
+        var halfWidth = layout.ItemSize * first.ScaleX / 2f;
+        var left = layout.ItemBounds(0).CenterX + first.OffsetX - halfWidth;
+        var right = layout.ItemBounds(0).CenterX + first.OffsetX + halfWidth;
 
-        Assert.True(left >= Layout.RowLeft - Epsilon);
-        Assert.True(left <= Layout.RowRight);
+        Assert.Equal(1.30f, first.ScaleX, 3);
+        Assert.Equal(1.35f, first.ScaleY, 3);
+        Assert.True(left < layout.RowLeft, "首项应允许越过条体内容左缘");
+        Assert.True(left >= 0f, "首项仍必须留在窗口内");
+        Assert.True(right <= layout.WindowWidth);
     }
 
     [Fact]
-    public void RightEdgeNeverPushesTheIconOutsideTheHitRow()
+    public void LastItemAtCenterReachesFullPeakAndMayExtendPastRow()
     {
-        var targets = Evaluate(Layout.RowRight - 0.1f);
+        var layout = DockLayout.ArrangeDockBar(DockLayoutOptions.Default, 8);
+        var model = new DockJellyModel(layout);
+        var targets = new DockJellyTarget[layout.ItemCount];
+        model.Evaluate(layout.ItemBounds(layout.ItemCount - 1).CenterX, -1, targets);
         var last = targets[^1];
-        var halfWidth = Layout.ItemSize * last.ScaleX / 2f;
-        var right = Layout.ItemBounds(Layout.ItemCount - 1).CenterX + last.OffsetX + halfWidth;
+        var halfWidth = layout.ItemSize * last.ScaleX / 2f;
+        var left = layout.ItemBounds(layout.ItemCount - 1).CenterX + last.OffsetX - halfWidth;
+        var right = layout.ItemBounds(layout.ItemCount - 1).CenterX + last.OffsetX + halfWidth;
 
-        Assert.True(right <= Layout.RowRight + Epsilon);
-        Assert.True(right >= Layout.RowLeft);
+        Assert.Equal(1.30f, last.ScaleX, 3);
+        Assert.Equal(1.35f, last.ScaleY, 3);
+        Assert.True(right > layout.RowRight, "末项应允许越过条体内容右缘");
+        Assert.True(right <= layout.WindowWidth, "末项仍必须留在窗口内");
+        Assert.True(left >= 0f);
     }
 
     [Fact]
@@ -169,9 +187,9 @@ public class DockJellyModelTests
             var targets = Evaluate(step);
             foreach (var target in targets)
             {
-                Assert.InRange(target.ScaleX, 1f, 1.4f);
-                Assert.InRange(target.ScaleY, 1f, 1.45f);
-                Assert.InRange(target.OffsetX, -5f, 5f);
+                Assert.InRange(target.ScaleX, 1f, 1.301f);
+                Assert.InRange(target.ScaleY, 1f, 1.351f);
+                Assert.InRange(target.OffsetX, -6.01f, 6.01f);
                 Assert.InRange(target.OffsetY, -0.01f, 0.01f);
                 Assert.InRange(target.Influence, 0f, 1f);
             }
@@ -179,9 +197,8 @@ public class DockJellyModelTests
     }
 
     [Fact]
-    public void NeighborScaledWidthsDoNotOverlap()
+    public void AdjacentCentersStayOrderedWithOutwardOffsets()
     {
-        var pitch = Layout.ItemSize + Layout.ItemSpacing;
         for (var step = Layout.RowLeft; step <= Layout.RowRight; step += 1f)
         {
             var targets = Evaluate(step);
@@ -189,11 +206,8 @@ public class DockJellyModelTests
             {
                 var left = Layout.ItemBounds(index).CenterX + targets[index].OffsetX;
                 var right = Layout.ItemBounds(index + 1).CenterX + targets[index + 1].OffsetX;
-                var leftHalf = Layout.ItemSize * targets[index].ScaleX / 2f;
-                var rightHalf = Layout.ItemSize * targets[index + 1].ScaleX / 2f;
-                var gap = (right - rightHalf) - (left + leftHalf);
 
-                Assert.True(gap >= 0.99f, $"项目 {index}/{index + 1} 在 x={step:0.##} 时重叠，gap={gap:0.###}");
+                Assert.True(right > left, $"项目 {index}/{index + 1} 在 x={step:0.##} 时中心顺序交叉");
             }
         }
     }
@@ -242,7 +256,7 @@ public class DockJellyModelTests
     {
         foreach (var count in new[] { 0, 1, 2, 5, 8, 12 })
         {
-            var layout = DockLayout.Arrange(DockLayoutOptions.Default, count, 620f, 80f);
+            var layout = DockLayout.Arrange(DockInputHarness.TestOptions, count, 620f, 80f);
             var model = new DockJellyModel(layout);
             var targets = new DockJellyTarget[count];
             model.Evaluate(310f, -1, targets);
@@ -258,8 +272,8 @@ public class DockJellyModelTests
     [Fact]
     public void LargerSigmaSpreadsInfluenceFurther()
     {
-        var wide = new DockJellyModel(Layout, DockJellyParameters.Default with { SigmaInPitches = 1.2f });
-        var narrow = new DockJellyModel(Layout, DockJellyParameters.Default with { SigmaInPitches = 0.45f });
+        var wide = new DockJellyModel(Layout, DockJellyParameters.Default with { InfluenceRadiusInPitches = 2.0f });
+        var narrow = new DockJellyModel(Layout, DockJellyParameters.Default with { InfluenceRadiusInPitches = 1.2f });
         var pointer = Layout.ItemBounds(4).CenterX;
 
         var wideNeighbor = wide.EvaluateItem(5, pointer);
@@ -267,6 +281,19 @@ public class DockJellyModelTests
 
         Assert.True(wideNeighbor.Influence > narrowNeighbor.Influence);
         Assert.True(wideNeighbor.ScaleX > narrowNeighbor.ScaleX);
+    }
+
+    [Fact]
+    public void DefaultParametersUseTheSelectedStandardWave()
+    {
+        Assert.Equal(1.6f, Model.Parameters.InfluenceRadiusInPitches);
+        Assert.Equal(1.30f, Model.Parameters.CenterScaleX);
+        Assert.Equal(1.35f, Model.Parameters.CenterScaleY);
+
+        var neighbor = Model.EvaluateItem(5, Layout.ItemBounds(4).CenterX);
+        Assert.InRange(neighbor.Influence, 0.45f, 0.47f);
+        Assert.InRange(neighbor.ScaleX, 1.13f, 1.14f);
+        Assert.InRange(neighbor.ScaleY, 1.15f, 1.17f);
     }
 
     private static DockJellyTarget[] Evaluate(float pointerX)

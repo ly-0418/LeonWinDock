@@ -57,6 +57,33 @@ internal static partial class NativeMethods
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool GetClientRect(nint hWnd, out NativeRect rect);
 
+    /// <summary>设置窗口可见区域；成功后区域归系统所有，调用方不得再删除。</summary>
+    [DllImport(User32, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool SetWindowRgn(nint hWnd, nint hRgn, [MarshalAs(UnmanagedType.Bool)] bool redraw);
+
+    /// <summary>创建矩形区域，坐标相对窗口客户区，物理像素。</summary>
+    [DllImport("gdi32.dll", SetLastError = true)]
+    internal static extern nint CreateRectRgn(int left, int top, int right, int bottom);
+
+    /// <summary>创建圆角矩形区域，坐标相对窗口客户区，物理像素。</summary>
+    [DllImport("gdi32.dll", SetLastError = true)]
+    internal static extern nint CreateRoundRectRgn(
+        int left,
+        int top,
+        int right,
+        int bottom,
+        int ellipseWidth,
+        int ellipseHeight);
+
+    /// <summary>合并两个区域；模式 2 为 RGN_OR。</summary>
+    [DllImport("gdi32.dll", SetLastError = true)]
+    internal static extern int CombineRgn(nint destination, nint source1, nint source2, int combineMode);
+
+    [DllImport("gdi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool DeleteObject(nint hObject);
+
     [DllImport(User32, SetLastError = true)]
     internal static extern nint MonitorFromWindow(nint hWnd, uint flags);
 

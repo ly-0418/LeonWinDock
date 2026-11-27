@@ -24,6 +24,7 @@ internal sealed class DockInteractionController : IDisposable
     private float _lastY;
     private int _lastHitIndex = -1;
     private bool _hasLastPosition;
+    private bool _pointerLost;
     private bool _disposed;
 #if DEBUG
     private int _pointerMoveCount;
@@ -66,6 +67,12 @@ internal sealed class DockInteractionController : IDisposable
         Array.Fill(_targets, DockJellyTarget.Default);
         Array.Fill(_applied, DockJellyTarget.Default);
     }
+
+    /// <summary>
+    /// 整场目标数组已经更新（或恢复默认）后触发。窗口区域根据该数组重新计算，
+    /// 只在越过条体顶边的项目集合变化时调用 SetWindowRgn。
+    /// </summary>
+    internal event Action? TargetsChanged;
 
     /// <summary>当前计算出的目标状态；指针离开后全部回到默认值。</summary>
     internal DockJellyTarget[] CurrentTargets => _targets;
@@ -130,13 +137,22 @@ internal sealed class DockInteractionController : IDisposable
         var previousHoveredIndex = _state.HoveredIndex;
         var previousDragging = _state.IsDragging;
         var hadLastPosition = _hasLastPosition;
+        var wasPointerLost = _pointerLost;
 
-        var hitIndex = hasPosition ? _layout.HitTest(input.X, input.Y) : -1;
         if (hasPosition)
         {
+            // 移动/进入会重新建立指针跟踪；离开/捕获丢失则明确进入“无跟踪”状态。
+            if (input.Action is DockPointerAction.Move or DockPointerAction.Enter)
+            {
+                _pointerLost = false;
+            }
+            else if (input.Action is DockPointerAction.Leave or DockPointerAction.CaptureLost)
+            {
+                _pointerLost = true;
+            }
+
             _lastX = input.X;
             _lastY = input.Y;
-            _lastHitIndex = hitIndex;
             _hasLastPosition = true;
         }
         else
@@ -144,12 +160,32 @@ internal sealed class DockInteractionController : IDisposable
             // 离开或捕获丢失之后，即使位置与之前相同，下一次移动也是一次新的进入。
             _lastHitIndex = -1;
             _hasLastPosition = false;
+            _pointerLost = true;
         }
+
+        var insideWindow = hasPosition && IsInsideWindow(input.X, input.Y);
+        if (hasPosition && !insideWindow)
+        {
+            _pointerLost = true;
+        }
+
+        // 命中必须看可见几何。先用当前指针 X（以及上一状态中的按下项）刷新目标数组，
+        // 再交给布局做“可见矩形优先、条体内部回退基础列”的命中。
+        if (hasPosition && (!hadLastPosition || input.X != previousX || wasPointerLost))
+        {
+#if DEBUG
+            _modelEvaluationCount++;
+#endif
+            _jelly.Evaluate(input.X, previousPressedIndex, _targets);
+        }
+
+        var hitIndex = hasPosition ? _layout.HitTestVisible(input.X, input.Y, _targets) : -1;
+        _lastHitIndex = hitIndex;
 
         _state.Process(input with { HitIndex = hitIndex });
 
-        // Jelly 只依赖指针 X 和命中上下文。鼠标在同一图标内上下抖动时，X 与上下文都没有变化，
-        // 不需要重复计算整场目标；这不会过滤任何水平移动，也不会改变状态机结果。
+        // 同一 X、同一命中上下文时，鼠标只是在本项/头部内上下抖动：
+        // 整场目标和状态机都没有变化，不重复启动动画。
         var sameJellyContext = input.Action == DockPointerAction.Move
             && hasPosition
             && hadLastPosition
@@ -158,7 +194,7 @@ internal sealed class DockInteractionController : IDisposable
             && _state.PressedIndex == previousPressedIndex
             && _state.HoveredIndex == previousHoveredIndex
             && _state.IsDragging == previousDragging;
-        if (sameJellyContext)
+        if (sameJellyContext && !wasPointerLost && !_pointerLost && insideWindow)
         {
 #if DEBUG
             _verticalOnlySkipCount++;
@@ -166,15 +202,27 @@ internal sealed class DockInteractionController : IDisposable
             return true;
         }
 
-        if (!hasPosition
-            || hitIndex < 0
-            || (_state.HoveredIndex < 0 && _state.PressedIndex < 0))
+        if (!hasPosition || !insideWindow || _pointerLost)
         {
             ApplyDefaultTargets(_timing.JellyReturn);
             return true;
         }
 
-        UpdateJelly(input.X, _state.PressedIndex, SelectDuration(input.Action));
+        // 水平位置变化、按下项变化、从窗口外重新进入，才需要重新计算整场。
+        // 同一 X 下从条体移动到头部（命中变化但作用场不变）时只更新状态机。
+        var needsFieldUpdate = !hadLastPosition
+            || wasPointerLost
+            || input.X != previousX
+            || _state.PressedIndex != previousPressedIndex;
+        if (needsFieldUpdate)
+        {
+#if DEBUG
+            _modelEvaluationCount++;
+#endif
+            _jelly.Evaluate(input.X, _state.PressedIndex, _targets);
+            ApplyChangedTargets(SelectDuration(input.Action));
+        }
+
         return true;
     }
 
@@ -187,6 +235,8 @@ internal sealed class DockInteractionController : IDisposable
         }
 
         _hasLastPosition = false;
+        _lastHitIndex = -1;
+        _pointerLost = true;
         _state.Reset();
         ApplyDefaultTargets(_timing.JellyReturn);
     }
@@ -202,15 +252,6 @@ internal sealed class DockInteractionController : IDisposable
         _state.Reset();
     }
 
-    private void UpdateJelly(float pointerX, int pressedIndex, TimeSpan duration)
-    {
-#if DEBUG
-        _modelEvaluationCount++;
-#endif
-        _jelly.Evaluate(pointerX, pressedIndex, _targets);
-        ApplyChangedTargets(duration);
-    }
-
     private void ApplyDefaultTargets(TimeSpan duration)
     {
 #if DEBUG
@@ -222,6 +263,7 @@ internal sealed class DockInteractionController : IDisposable
 
     private void ApplyChangedTargets(TimeSpan duration)
     {
+        var changed = false;
         for (var index = 0; index < _targets.Length; index++)
         {
             var target = _targets[index];
@@ -235,12 +277,21 @@ internal sealed class DockInteractionController : IDisposable
             }
 
             _applied[index] = target;
+            changed = true;
 #if DEBUG
             _changedTargetCount++;
 #endif
             _applyTarget(index, target, duration);
         }
+
+        if (changed)
+        {
+            TargetsChanged?.Invoke();
+        }
     }
+
+    private bool IsInsideWindow(float x, float y)
+        => x >= 0f && x <= _layout.WindowWidth && y >= 0f && y <= _layout.WindowHeight;
 
     private TimeSpan SelectDuration(DockPointerAction action)
     {

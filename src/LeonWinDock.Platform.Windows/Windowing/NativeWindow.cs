@@ -223,6 +223,85 @@ public sealed class NativeWindow : IDisposable
         NativeMethods.SetWindowText(_handle, title);
     }
 
+    /// <summary>
+    /// 设置窗口可见与命中区域。窗口区域之外的像素既不可见也不接收鼠标，用于把透明悬停余量
+    /// 从窗口命中范围中排除，同时保留条体与 hover 冒出部分的正常绘制和输入。
+    /// 坐标是相对窗口客户区的物理像素；成功返回后区域由系统拥有，调用方不再持有 GDI 区域。
+    /// </summary>
+    /// <param name="baseRegion">条体基础区域，通常是圆角矩形。</param>
+    /// <param name="cornerRadiusPixels">基础区域圆角半径，物理像素；0 表示矩形。</param>
+    /// <param name="additionalRegions">需要并入的额外矩形，例如 hover 冒出条体的部分。</param>
+    public bool SetWindowRegion(
+        NativeRect baseRegion,
+        int cornerRadiusPixels,
+        IReadOnlyList<NativeRect>? additionalRegions = null)
+    {
+        ThrowIfWrongThread();
+        if (_handle == 0)
+        {
+            throw new InvalidOperationException("窗口已销毁，无法设置窗口区域。");
+        }
+
+        if (baseRegion.Right <= baseRegion.Left || baseRegion.Bottom <= baseRegion.Top)
+        {
+            return false;
+        }
+
+        var radius = Math.Max(0, cornerRadiusPixels);
+        var combined = radius > 0
+            ? NativeMethods.CreateRoundRectRgn(
+                baseRegion.Left,
+                baseRegion.Top,
+                baseRegion.Right,
+                baseRegion.Bottom,
+                radius * 2,
+                radius * 2)
+            : NativeMethods.CreateRectRgn(
+                baseRegion.Left,
+                baseRegion.Top,
+                baseRegion.Right,
+                baseRegion.Bottom);
+        if (combined == 0)
+        {
+            return false;
+        }
+
+        if (additionalRegions is not null)
+        {
+            foreach (var region in additionalRegions)
+            {
+                if (region.Right <= region.Left || region.Bottom <= region.Top)
+                {
+                    continue;
+                }
+
+                var extra = NativeMethods.CreateRectRgn(region.Left, region.Top, region.Right, region.Bottom);
+                if (extra == 0)
+                {
+                    NativeMethods.DeleteObject(combined);
+                    return false;
+                }
+
+                var result = NativeMethods.CombineRgn(combined, combined, extra, Win32Constants.RgnOr);
+                NativeMethods.DeleteObject(extra);
+                if (result == 0)
+                {
+                    NativeMethods.DeleteObject(combined);
+                    return false;
+                }
+            }
+        }
+
+        if (!NativeMethods.SetWindowRgn(_handle, combined, true))
+        {
+            NativeMethods.DeleteObject(combined);
+            return false;
+        }
+
+        // 成功后区域归系统所有，不能再 DeleteObject。
+        return true;
+    }
+
     /// <summary>设置窗口位置与尺寸，不改变 Z 序也不激活窗口。</summary>
     public void SetBounds(int x, int y, int width, int height)
     {

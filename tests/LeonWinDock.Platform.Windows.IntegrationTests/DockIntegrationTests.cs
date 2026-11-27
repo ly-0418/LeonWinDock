@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using LeonWinDock.Dock;
 using LeonWinDock.Platform.Windows.Composition;
+using LeonWinDock.Platform.Windows.Interop;
 using LeonWinDock.Platform.Windows.Windowing;
 using Xunit;
 
@@ -17,7 +18,7 @@ public class DockIntegrationTests
         new() { WindowTitle = "LeonWinDock.Dock 集成测试（自动关闭）", TopMost = false };
 
     private static DockLayout TestLayout { get; } =
-        DockLayout.Arrange(DockLayoutOptions.Default, 8, 620f, 80f);
+        DockLayout.ArrangeDockBar(DockLayoutOptions.Default, 8);
 
     private static DockModule StartVisibleDock()
     {
@@ -50,13 +51,13 @@ public class DockIntegrationTests
                 Assert.True(running.IsWindowCreated);
                 Assert.True(running.IsCompositionAttached);
                 Assert.False(running.IsWindowVisible);
-                Assert.Equal(620f, running.PanelWidthDip);
-                Assert.Equal(80f, running.PanelHeightDip);
+                Assert.Equal(454f, running.PanelWidthDip);
+                Assert.Equal(58f, running.PanelHeightDip);
                 Assert.Equal(48f, running.ItemSizeDip);
 
-                // 窗口尺寸等于面板尺寸按窗口 DPI 换算后的物理像素。
-                Assert.Equal(DipScale.ToPixels(620f, running.Scale), running.WindowWidth);
-                Assert.Equal(DipScale.ToPixels(80f, running.Scale), running.WindowHeight);
+                // 窗口包含条体上方的透明 hover 头部，因此高度大于可见条体。
+                Assert.Equal(DipScale.ToPixels(TestLayout.WindowWidth, running.Scale), running.WindowWidth);
+                Assert.Equal(DipScale.ToPixels(TestLayout.WindowHeight, running.Scale), running.WindowHeight);
                 Assert.Equal(dock.OwnerThreadId, Environment.CurrentManagedThreadId);
 
                 var handle = running.WindowHandle;
@@ -84,6 +85,63 @@ public class DockIntegrationTests
                 dock.Dispose();
             }
         });
+    }
+
+    [DesktopFact]
+    public void WindowRegionExcludesHeaderAndExpandsForHover()
+    {
+        DesktopTestRunner.Run(() =>
+        {
+            var dock = StartVisibleDock();
+            try
+            {
+                var running = dock.GetDiagnostics();
+                var baseBounds = ReadWindowRegionBounds(running.WindowHandle);
+                var panelTopPixels = (int)MathF.Round(TestLayout.PanelTop * running.Scale);
+
+                Assert.True(baseBounds.Top >= panelTopPixels - 1,
+                    $"静止区域顶边 {baseBounds.Top} 应不低于条体顶边 {panelTopPixels}");
+                Assert.InRange(baseBounds.Bottom, running.WindowHeight - 1, running.WindowHeight);
+
+                var centerX = TestLayout.ItemBounds(3).CenterX;
+                Assert.True(dock.InjectIslandPointerForTest(IslandMove(centerX, RowY)));
+                Pump(20);
+                var hoverBounds = ReadWindowRegionBounds(running.WindowHandle);
+
+                Assert.True(hoverBounds.Top < baseBounds.Top - 8,
+                    $"hover 区域顶边 {hoverBounds.Top} 应明显高于静止区域 {baseBounds.Top}");
+
+                Assert.True(dock.InjectIslandPointerForTest(
+                    DockPointerEvent.WithoutPosition(DockPointerAction.Leave, DockPointerOrigin.IslandPointerSource)));
+                Pump(600);
+                var restoredBounds = ReadWindowRegionBounds(running.WindowHandle);
+
+                Assert.True(restoredBounds.Top >= panelTopPixels - 1,
+                    $"指针离开后区域顶边 {restoredBounds.Top} 应回到条体顶边 {panelTopPixels}");
+            }
+            finally
+            {
+                dock.StopAsync(CancellationToken.None).GetAwaiter().GetResult();
+                dock.Dispose();
+            }
+        });
+    }
+
+    private static NativeRect ReadWindowRegionBounds(nint handle)
+    {
+        var region = Native.CreateRectRgn(0, 0, 0, 0);
+        try
+        {
+            var result = Native.GetWindowRgn(handle, region);
+            Assert.NotEqual(0, result);
+            Assert.NotEqual(1, result); // NULLREGION
+            Assert.NotEqual(0, Native.GetRgnBox(region, out var bounds));
+            return bounds;
+        }
+        finally
+        {
+            Native.DeleteObject(region);
+        }
     }
 
     [DesktopFact]
@@ -184,7 +242,7 @@ public class DockIntegrationTests
     }
 
     [DesktopFact]
-    public void DockModuleJellyNeighborDeformationUsesSignedOffsets()
+    public void DockModuleJellyNeighborDeformationStaysInsideCompactRow()
     {
         DesktopTestRunner.Run(() =>
         {
@@ -198,8 +256,8 @@ public class DockIntegrationTests
                 Assert.True(targets[4].ScaleX > 1.2f);
                 Assert.True(targets[3].ScaleX > 1f);
                 Assert.True(targets[5].ScaleX > 1f);
-                Assert.True(targets[3].OffsetX > 0f);
-                Assert.True(targets[5].OffsetX < 0f);
+                Assert.True(targets[3].OffsetX < -0.5f);
+                Assert.True(targets[5].OffsetX > 0.5f);
                 Assert.Equal(0f, targets[3].OffsetY);
                 Assert.Equal(0f, targets[5].OffsetY);
             }
@@ -373,14 +431,21 @@ public class DockIntegrationTests
     {
         DesktopTestRunner.Run(() =>
         {
-            using var host = NativeWindowHost.Create(new WindowOptions { Width = 620, Height = 80 });
+            var layout = DockLayout.ArrangeDockBar(DockLayoutOptions.Default, 8);
+            var panelWidth = layout.PanelWidth;
+            var panelHeight = layout.PanelHeight;
+            using var host = NativeWindowHost.Create(new WindowOptions
+            {
+                Width = (int)MathF.Ceiling(layout.WindowWidth),
+                Height = (int)MathF.Ceiling(layout.WindowHeight),
+            });
             using var composition = new CompositionHost();
 
             composition.Attach(host.Window.Handle);
-            composition.Resize(620f, 80f);
+            composition.Resize(layout.WindowWidth, layout.WindowHeight);
 
-            var layout = DockLayout.Arrange(DockLayoutOptions.Default, 8, 620f, 80f);
-            var panel = composition.CreateRoundedRectangle(620f, 80f, 26f, new RgbaColor(246, 246, 248, 184));
+            var panel = composition.CreateRoundedRectangle(panelWidth, panelHeight, 26f, new RgbaColor(246, 246, 248, 184));
+            panel.SetBounds(0f, layout.PanelTop, panelWidth, panelHeight);
             composition.Root.AddChild(panel);
 
             var items = new List<CompositionVisualNode>();
@@ -571,8 +636,12 @@ public class DockIntegrationTests
         {
             // 真实窗口 + 真实投递消息：验证回退安装、输入处理、首个内容区事件切换、切换后消息不再处理。
             // 直接构造协同器而不启动 DockModule，避免真实鼠标位置影响判定。
-            using var host = NativeWindowHost.Create(new WindowOptions { Width = 620, Height = 80 });
-            var layout = DockLayout.Arrange(DockLayoutOptions.Default, 8, 620f, 80f);
+            using var host = NativeWindowHost.Create(new WindowOptions
+            {
+                Width = (int)MathF.Ceiling(TestLayout.WindowWidth),
+                Height = (int)MathF.Ceiling(TestLayout.WindowHeight),
+            });
+            var layout = TestLayout;
             var state = new DockInteractionState(DockLayoutOptions.Default);
             var invoked = new List<int>();
             state.ItemInvoked += invoked.Add;
@@ -761,10 +830,11 @@ public class DockIntegrationTests
             Assert.True(scene.Visuals.IsItemJellyAnimating(4));
             Assert.InRange(targets[3].ScaleX, 1.29f, 1.31f);
             Assert.InRange(targets[3].ScaleY, 1.34f, 1.36f);
-            Assert.True(targets[2].ScaleX > targets[2].ScaleY);
-            Assert.True(targets[4].ScaleX > targets[4].ScaleY);
-            Assert.True(targets[2].OffsetX > 0f);
-            Assert.True(targets[4].OffsetX < 0f);
+            Assert.True(targets[2].ScaleX < targets[2].ScaleY);
+            Assert.True(targets[4].ScaleX < targets[4].ScaleY);
+            // 标准条体的中心距为 54 DIP，邻居按波坡向峰外让位。
+            Assert.True(targets[2].OffsetX < -0.5f);
+            Assert.True(targets[4].OffsetX > 0.5f);
         });
     }
 
@@ -781,7 +851,7 @@ public class DockIntegrationTests
             var second = scene.Targets;
 
             Assert.InRange(second[4].ScaleX, 1.29f, 1.31f);
-            Assert.InRange(second[3].ScaleX, 1.0f, 1.12f);
+            Assert.InRange(second[3].ScaleX, 1.13f, 1.15f);
             Assert.True(second[3].ScaleX < first[3].ScaleX);
             Assert.True(scene.Visuals.IsItemJellyAnimating(3));
             Assert.True(scene.Visuals.IsItemJellyAnimating(4));
@@ -823,20 +893,24 @@ public class DockIntegrationTests
             using var scene = new JellyVisualScene();
             var layout = scene.Layout;
 
-            Assert.True(scene.MoveToX(layout.RowLeft + 0.5f));
+            Assert.True(scene.MoveToX(layout.ItemBounds(0).CenterX));
             var left = scene.Targets;
             var leftVisualEdge = layout.ItemBounds(0).CenterX + left[0].OffsetX
                 - (layout.ItemSize * left[0].ScaleX / 2f);
-            Assert.True(leftVisualEdge >= layout.RowLeft);
+            Assert.True(leftVisualEdge < layout.RowLeft);
+            Assert.True(leftVisualEdge >= 0f);
 
-            Assert.True(scene.MoveToX(layout.RowRight - 0.5f));
+            Assert.True(scene.MoveToX(layout.ItemBounds(layout.ItemCount - 1).CenterX));
             var right = scene.Targets;
             var rightVisualEdge = layout.ItemBounds(7).CenterX + right[7].OffsetX
                 + (layout.ItemSize * right[7].ScaleX / 2f);
-            Assert.True(rightVisualEdge <= layout.RowRight);
+            Assert.True(rightVisualEdge > layout.RowRight);
+            Assert.True(rightVisualEdge <= layout.WindowWidth);
 
-            Assert.True(left[0].ScaleX > 1.2f);
-            Assert.True(right[7].ScaleX > 1.2f);
+            // 首/末项不再夹到约 1.104×；光标在项目中心时仍保持完整 1.30×/1.35× 峰值，
+            // 允许图标越过条体内容边缘，但仍由窗口边界防御和峰值 region 保证不被裁切。
+            Assert.InRange(left[0].ScaleX, 1.29f, 1.31f);
+            Assert.InRange(right[7].ScaleX, 1.29f, 1.31f);
         });
     }
 
@@ -876,11 +950,15 @@ public class DockIntegrationTests
 
         public JellyVisualScene()
         {
-            Layout = DockLayout.Arrange(DockLayoutOptions.Default, 8, 620f, 80f);
-            _host = NativeWindowHost.Create(new WindowOptions { Width = 620, Height = 80 });
+            Layout = DockLayout.ArrangeDockBar(DockLayoutOptions.Default, 8);
+            _host = NativeWindowHost.Create(new WindowOptions
+            {
+                Width = (int)MathF.Ceiling(Layout.WindowWidth),
+                Height = (int)MathF.Ceiling(Layout.WindowHeight),
+            });
             _composition = new CompositionHost();
             _composition.Attach(_host.Window.Handle);
-            _composition.Resize(620f, 80f);
+            _composition.Resize(Layout.WindowWidth, Layout.WindowHeight);
             Visuals = DockVisualTree.Create(_composition, Layout, DockTheme.Default, 26f);
             State = new DockInteractionState(DockLayoutOptions.Default);
             Controller = new DockInteractionController(
@@ -1010,5 +1088,22 @@ public class DockIntegrationTests
         [DllImport("user32.dll", ExactSpelling = true)]
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         internal static extern uint GetDpiForWindow(nint handle);
+
+        [DllImport("gdi32.dll", ExactSpelling = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        internal static extern nint CreateRectRgn(int left, int top, int right, int bottom);
+
+        [DllImport("user32.dll", ExactSpelling = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        internal static extern int GetWindowRgn(nint window, nint region);
+
+        [DllImport("gdi32.dll", ExactSpelling = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        internal static extern int GetRgnBox(nint region, out NativeRect bounds);
+
+        [DllImport("gdi32.dll", ExactSpelling = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static extern bool DeleteObject(nint handle);
     }
 }

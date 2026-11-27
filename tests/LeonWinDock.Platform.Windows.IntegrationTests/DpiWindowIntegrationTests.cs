@@ -81,9 +81,17 @@ public sealed class DpiWindowIntegrationTests
             Assert.Equal(1.25f, observed.Scale, 3);
             Assert.Equal(1.25f, window.Scale, 3);
             Assert.Equal(observed.Placement, window.Placement);
+            var layout = DockLayout.ArrangeDockBar(
+                options.Layout,
+                options.Items.Count,
+                options.PanelWidthDip,
+                options.PanelHeightDip);
             Assert.Equal(
-                DipScale.ToPixels(options.PanelWidthDip, 1.25f),
+                DipScale.ToPixels(layout.PanelWidth, 1.25f),
                 window.Placement.Width);
+            Assert.Equal(
+                DipScale.ToPixels(layout.WindowHeight, 1.25f),
+                window.Placement.Height);
         });
     }
 

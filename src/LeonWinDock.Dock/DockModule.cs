@@ -39,6 +39,8 @@ public sealed class DockModule : IModule, IDisposable
     private DockInputCoordinator? _inputRouting;
     private IReadOnlyList<DockItem> _items = [];
     private DockLayout? _layout;
+    private readonly HashSet<int> _waveRegionIndices = [];
+    private readonly Dictionary<int, int> _waveRegionRetractVersions = [];
     private DockWindowPlacement _placement;
     private int _ownerThreadId = -1;
     private int _dpiGeneration = 1;
@@ -185,6 +187,7 @@ public sealed class DockModule : IModule, IDisposable
     {
         EnsureWindow("隐藏");
         _controller?.Reset();
+        ClearWaveWindowRegion();
         _inputRouting?.OnWindowHidden();
         _window!.Hide();
     }
@@ -360,7 +363,13 @@ public sealed class DockModule : IModule, IDisposable
     private void StartCore()
     {
         var ownerThreadId = Environment.CurrentManagedThreadId;
-        var window = DockWindow.Create(_options);
+        var items = _options.Items;
+        var layout = DockLayout.ArrangeDockBar(
+            _options.Layout,
+            items.Count,
+            _options.PanelWidthDip,
+            _options.PanelHeightDip);
+        var window = DockWindow.Create(_options, layout);
         CompositionHost? composition = null;
         DockVisualTree? visuals = null;
         IslandPointerAdapter? islandAdapter = null;
@@ -369,9 +378,6 @@ public sealed class DockModule : IModule, IDisposable
 
         try
         {
-            var items = _options.Items;
-            var layout = DockLayout.Arrange(_options.Layout, items.Count, window.ClientWidthDip, window.ClientHeightDip);
-
             composition = new CompositionHost();
             composition.Attach(window.Handle);
 
@@ -386,7 +392,7 @@ public sealed class DockModule : IModule, IDisposable
                 _log?.Write(LogLevel.Information, Name, $"DPI 消息过滤器模式：{window.Window.DpiFilterMode}。");
             }
 
-            composition.Resize(layout.PanelWidth, layout.PanelHeight);
+            composition.Resize(layout.WindowWidth, layout.WindowHeight);
 
             // renderer 创建失败不阻止 Dock/glyph 启动；图标层退化为占位。
             CompositionPngRenderer? renderer = null;
@@ -425,6 +431,7 @@ public sealed class DockModule : IModule, IDisposable
                 _options.Animation,
                 visuals.SetItemJellyTarget,
                 jelly);
+            controller.TargetsChanged += OnJellyTargetsChanged;
 
             // 真实鼠标输入只来自合成内容区的指针源，它是正常运行时的唯一来源。
             // 桥接连接后仍有约 180～240 ms 的输入空窗，因此默认模式在显示窗口后临时启用窗口消息回退：
@@ -519,6 +526,7 @@ public sealed class DockModule : IModule, IDisposable
         _dpiGeneration++;
         _placement = e.Placement;
         _controller?.Reset();
+        ClearWaveWindowRegion();
         _visuals.ApplyLayout(layout);
         _visuals.UpdateDpi(scale, layout.ItemSize, _dpiGeneration);
         _inputRouting?.UpdateScale(scale);
@@ -527,9 +535,9 @@ public sealed class DockModule : IModule, IDisposable
         // 合成树尺寸使用 DIP；不在 WM_DPICHANGED 分发栈内直接 RequestSize，
         // 而是排到拥有线程下一轮，避免 SDK 内容区在消息分发中重入。
         var composition = _composition;
-        var panelWidth = layout.PanelWidth;
-        var panelHeight = layout.PanelHeight;
-        if (!composition.TryPostOwnerThread(() => composition.Resize(panelWidth, panelHeight)))
+        var windowWidth = layout.WindowWidth;
+        var windowHeight = layout.WindowHeight;
+        if (!composition.TryPostOwnerThread(() => composition.Resize(windowWidth, windowHeight)))
         {
             _log?.Write(LogLevel.Warning, Name, "无法排队更新 Composition 内容区尺寸。");
         }
@@ -630,9 +638,13 @@ public sealed class DockModule : IModule, IDisposable
 
         if (_controller is not null)
         {
+            _controller.TargetsChanged -= OnJellyTargetsChanged;
             _controller.Dispose();
             _controller = null;
         }
+
+        _waveRegionRetractVersions.Clear();
+        _waveRegionIndices.Clear();
 
         if (_state is not null)
         {
@@ -686,6 +698,132 @@ public sealed class DockModule : IModule, IDisposable
     private void OnHoverChanged(int index, bool isHovered, float targetScale)
     {
         _log?.Write(LogLevel.Debug, Name, $"项目 {index}（{_items[index].Id}）{(isHovered ? "悬停" : "恢复")}，目标缩放 {targetScale:0.##}。");
+    }
+
+    private void OnJellyTargetsChanged() => SyncWaveWindowRegion();
+
+    /// <summary>
+    /// 根据整场 Jelly 目标同步需要冒出条体顶边的项目集合。这里使用实际目标 ScaleY 判断
+    /// “可见顶边是否越过 PanelTop”，但并集矩形仍按峰值 1.3×/1.35× 加抗锯齿余量计算。
+    /// 只有集合变化才调用 SetWindowRgn，同一 hover cell 内水平移动不会触发 GDI。
+    /// 退出集合的成员保留 JellyReturn+60ms 的收回延迟，避免回落动画被裁。
+    /// </summary>
+    private void SyncWaveWindowRegion()
+    {
+        var controller = _controller;
+        var window = _window;
+        var layout = _layout;
+        if (controller is null || window is null || layout is null || _stopped)
+        {
+            return;
+        }
+
+        var targets = controller.CurrentTargets;
+        var desired = new HashSet<int>();
+        for (var index = 0; index < targets.Length; index++)
+        {
+            var bounds = layout.ItemBounds(index);
+            var visibleTop = bounds.Bottom - (bounds.Height * targets[index].ScaleY);
+            if (visibleTop < layout.PanelTop)
+            {
+                desired.Add(index);
+            }
+        }
+
+        var changed = false;
+        foreach (var index in desired)
+        {
+            // 重新进入集合时取消尚未执行的收回，防止旧版本回调把新区域移除。
+            _waveRegionRetractVersions.Remove(index);
+            if (_waveRegionIndices.Add(index))
+            {
+                changed = true;
+            }
+        }
+
+        foreach (var index in _waveRegionIndices.ToArray())
+        {
+            if (desired.Contains(index) || _waveRegionRetractVersions.ContainsKey(index))
+            {
+                continue;
+            }
+
+            var version = 1;
+            _waveRegionRetractVersions[index] = version;
+            ScheduleWaveRegionRetract(index, version);
+        }
+
+        if (changed)
+        {
+            ApplyWaveWindowRegion();
+        }
+    }
+
+    private void ScheduleWaveRegionRetract(int index, int version)
+    {
+        var delay = _options.Animation.JellyReturn + TimeSpan.FromMilliseconds(60);
+        _ = RetractWaveWindowRegionAsync(index, version, delay);
+    }
+
+    private async Task RetractWaveWindowRegionAsync(int index, int version, TimeSpan delay)
+    {
+        await Task.Delay(delay).ConfigureAwait(false);
+        var composition = _composition;
+        if (composition is null || _window is null || _stopped)
+        {
+            return;
+        }
+
+        if (!composition.TryPostOwnerThread(() =>
+            {
+                if (_stopped
+                    || !_waveRegionRetractVersions.TryGetValue(index, out var activeVersion)
+                    || activeVersion != version)
+                {
+                    return;
+                }
+
+                _waveRegionRetractVersions.Remove(index);
+                if (_waveRegionIndices.Remove(index))
+                {
+                    ApplyWaveWindowRegion();
+                }
+            }))
+        {
+            _log?.Write(LogLevel.Warning, Name, "无法排队收回 wave 窗口区域。");
+        }
+    }
+
+    private void ClearWaveWindowRegion()
+    {
+        var window = _window;
+        if (window is null || _stopped)
+        {
+            return;
+        }
+
+        _waveRegionRetractVersions.Clear();
+        if (_waveRegionIndices.Count == 0)
+        {
+            return;
+        }
+
+        _waveRegionIndices.Clear();
+        ApplyWaveWindowRegion();
+    }
+
+    private void ApplyWaveWindowRegion()
+    {
+        var window = _window;
+        if (window is null)
+        {
+            return;
+        }
+
+        if (!window.SetHoverRegionIndices(_waveRegionIndices))
+        {
+            _log?.Write(LogLevel.Warning, Name, "设置 Dock 窗口区域失败；透明头部可能拦截输入。");
+        }
     }
 
     private void OnItemInvoked(int index)

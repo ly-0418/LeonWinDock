@@ -34,6 +34,9 @@ internal static class Win32Constants
 
     internal const int WhCallWndProc = 4;
 
+    /// <summary>CombineRgn：合并两个区域。</summary>
+    internal const int RgnOr = 2;
+
     internal const int SwHide = 0;
     internal const int SwShow = 5;
 

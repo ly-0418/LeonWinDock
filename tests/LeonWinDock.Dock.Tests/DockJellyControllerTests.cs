@@ -26,7 +26,7 @@ public class DockJellyControllerTests
         Assert.True(input.Process(Pointer(DockPointerAction.Move, Layout.ItemBounds(4).CenterX, y)));
         var second = input.Controller.CurrentTargets.ToArray();
         Assert.InRange(second[4].ScaleX, 1.29f, 1.31f);
-        Assert.InRange(second[3].ScaleX, 1.0f, 1.12f);
+        Assert.InRange(second[3].ScaleX, 1.0f, 1.15f);
         Assert.True(second[3].ScaleX < first[3].ScaleX);
         Assert.True(second[2].ScaleX < first[2].ScaleX);
 
@@ -54,7 +54,7 @@ public class DockJellyControllerTests
         {
             Assert.True(MathF.Abs(before[index].ScaleX - after[index].ScaleX) < 0.003f);
             Assert.True(MathF.Abs(before[index].ScaleY - after[index].ScaleY) < 0.003f);
-            Assert.True(MathF.Abs(before[index].OffsetX - after[index].OffsetX) < 0.02f);
+            Assert.True(MathF.Abs(before[index].OffsetX - after[index].OffsetX) < 0.05f);
         }
     }
 
@@ -151,7 +151,7 @@ public class DockJellyControllerTests
         Assert.Equal(2, input.State.PressedIndex);
         Assert.InRange(input.Controller.CurrentTargets[2].ScaleX, 1.0f, 1.18f);
         Assert.True(input.Controller.CurrentTargets[5].ScaleX > 1.2f);
-        Assert.True(input.Controller.CurrentTargets[4].OffsetX > 0f);
+        Assert.True(input.Controller.CurrentTargets[4].OffsetX < 0f);
     }
 
     [Fact]
@@ -214,7 +214,7 @@ public class DockJellyControllerTests
     }
 
     [Fact]
-    public void PointerPositionOutsideTheRowClearsTheField()
+    public void PointerOutsideTheRowKeepsTheWaveButOutsideTheWindowClearsIt()
     {
         using var input = new DockInputHarness();
         var x = Layout.ItemBounds(4).CenterX;
@@ -223,7 +223,12 @@ public class DockJellyControllerTests
         Assert.True(input.Process(Pointer(DockPointerAction.Move, x, y)));
         Assert.True(input.Process(Pointer(DockPointerAction.Move, 5f, y)));
 
+        // 条体左右内边距仍在窗口内：不要求命中项，波继续按光标 X 存在。
         Assert.Equal(-1, input.State.HoveredIndex);
+        Assert.True(input.Controller.IsJellyActive);
+        Assert.True(input.Controller.CurrentTargets[0].ScaleX > 1.05f);
+
+        Assert.True(input.Process(Pointer(DockPointerAction.Move, -5f, y)));
         Assert.False(input.Controller.IsJellyActive);
         Assert.All(input.Controller.CurrentTargets, target => Assert.True(target.IsDefault));
     }

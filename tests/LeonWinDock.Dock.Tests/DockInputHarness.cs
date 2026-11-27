@@ -9,7 +9,19 @@ namespace LeonWinDock.Dock.Tests;
 /// </summary>
 internal sealed class DockInputHarness : IDisposable
 {
-    public static DockLayout Layout { get; } = DockLayout.Arrange(DockLayoutOptions.Default, 8, 620f, 80f);
+    /// <summary>
+    /// 保留 64 DIP 中心距的测试布局，用于验证 Jelly 目标场与输入适配器的数学行为；
+    /// 生产布局的紧凑几何由专门的布局/DPI 测试覆盖。
+    /// </summary>
+    internal static DockLayoutOptions TestOptions { get; } = DockLayoutOptions.Default with
+    {
+        ItemSpacing = 16f,
+        HorizontalPadding = 20f,
+        TopInset = 0f,
+        BottomInset = 12f,
+    };
+
+    public static DockLayout Layout { get; } = DockLayout.Arrange(TestOptions, 8, 620f, 80f);
 
     public DockInteractionState State { get; } = new(DockLayoutOptions.Default);
 

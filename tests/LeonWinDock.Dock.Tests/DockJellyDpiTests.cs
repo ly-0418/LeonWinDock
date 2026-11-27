@@ -11,7 +11,7 @@ namespace LeonWinDock.Dock.Tests;
 public class DockJellyDpiTests
 {
     private static DockLayout Layout { get; } =
-        DockLayout.Arrange(DockLayoutOptions.Default, 8, 620f, 80f);
+        DockLayout.ArrangeDockBar(DockLayoutOptions.Default, 8);
 
     private static DockJellyModel Model { get; } = new(Layout);
 
@@ -21,7 +21,7 @@ public class DockJellyDpiTests
     [InlineData(1.5f)]
     public void SameDipPointerProducesTheSameJellyTargetAfterPixelRoundTrip(float scale)
     {
-        var dipX = 300.7f;
+        var dipX = 200.7f;
         var dipY = Layout.ItemBounds(0).CenterY;
         var baseline = Model.EvaluateItem(3, dipX);
         var physicalX = DipScale.ToPixels(dipX, scale);
@@ -42,18 +42,21 @@ public class DockJellyDpiTests
     [InlineData(1.5f)]
     public void LogicalLayoutStaysIdenticalAcrossDpiScales(float scale)
     {
-        Assert.Equal(620f, Layout.PanelWidth);
-        Assert.Equal(80f, Layout.PanelHeight);
+        Assert.Equal(454f, Layout.PanelWidth);
+        Assert.Equal(58f, Layout.PanelHeight);
         Assert.Equal(48f, Layout.ItemSize);
-        Assert.Equal(16f, Layout.ItemSpacing);
-        Assert.Equal(86f, Layout.ItemBounds(0).CenterX);
-        Assert.Equal(534f, Layout.ItemBounds(7).CenterX);
-        Assert.Equal(54f, Layout.RowLeft);
-        Assert.Equal(566f, Layout.RowRight);
+        Assert.Equal(6f, Layout.ItemSpacing);
+        Assert.Equal(38f, Layout.ItemBounds(0).CenterX);
+        Assert.Equal(416f, Layout.ItemBounds(7).CenterX);
+        Assert.Equal(11f, Layout.RowLeft);
+        Assert.Equal(443f, Layout.RowRight);
+        Assert.Equal(14.8f, Layout.PanelTop, 3);
+        Assert.Equal(72.8f, Layout.WindowHeight, 3);
 
         // 面板与命中行只按 DIP 布局；DPI 只影响显示时的物理像素换算，不能在布局内部二次缩放。
-        Assert.Equal(DipScale.ToPixels(620f, scale), DipScale.ToPixels(Layout.PanelWidth, scale));
-        Assert.Equal(DipScale.ToPixels(80f, scale), DipScale.ToPixels(Layout.PanelHeight, scale));
+        Assert.Equal(DipScale.ToPixels(454f, scale), DipScale.ToPixels(Layout.PanelWidth, scale));
+        Assert.Equal(DipScale.ToPixels(58f, scale), DipScale.ToPixels(Layout.PanelHeight, scale));
+        Assert.Equal(DipScale.ToPixels(72.8f, scale), DipScale.ToPixels(Layout.WindowHeight, scale));
     }
 
     [Theory]
@@ -99,22 +102,31 @@ public class DockJellyDpiTests
     [InlineData(1.0f)]
     [InlineData(1.25f)]
     [InlineData(1.5f)]
-    public void ScaledEdgeItemsStayInsidePhysicalRow(float scale)
+    public void ScaledEdgeItemsStayInsideTheWindowAndMayExceedTheRow(float scale)
     {
-        var physicalRowLeft = DipScale.ToPixels(Layout.RowLeft, scale);
-        var physicalRowRight = DipScale.ToPixels(Layout.RowRight, scale);
+        var physicalWindowLeft = 0;
+        var physicalWindowRight = DipScale.ToPixels(Layout.WindowWidth, scale);
 
         foreach (var pointerX in new[] { Layout.ItemBounds(0).CenterX, Layout.ItemBounds(7).CenterX })
         {
             var index = Layout.HitTest(pointerX, Layout.ItemBounds(0).CenterY);
             var target = Model.EvaluateItem(index, pointerX);
-            var center = Layout.ItemBounds(index).CenterX + target.OffsetX;
-            var halfWidth = Layout.ItemSize * target.ScaleX / 2f;
-            var left = DipScale.ToPixels(center - halfWidth, scale);
-            var right = DipScale.ToPixels(center + halfWidth, scale);
+            var visible = Layout.GetVisibleBounds(index, target);
+            var left = DipScale.ToPixels(visible.X, scale);
+            var right = DipScale.ToPixels(visible.Right, scale);
 
-            Assert.True(left >= physicalRowLeft - 1);
-            Assert.True(right <= physicalRowRight + 1);
+            Assert.True(left >= physicalWindowLeft - 1);
+            Assert.True(right <= physicalWindowRight + 1);
+
+            // 首/末项不再被 RowLeft/RowRight 夹紧：中心峰值时允许越过内容边缘。
+            if (index == 0)
+            {
+                Assert.True(left < DipScale.ToPixels(Layout.RowLeft, scale));
+            }
+            else if (index == Layout.ItemCount - 1)
+            {
+                Assert.True(right > DipScale.ToPixels(Layout.RowRight, scale));
+            }
         }
     }
 

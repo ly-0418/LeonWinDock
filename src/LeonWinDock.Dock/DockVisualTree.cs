@@ -113,7 +113,7 @@ internal sealed class DockVisualTree : IDisposable
             throw new ArgumentException("布局项目数量与现有视觉树不一致。", nameof(layout));
         }
 
-        _panel.SetBounds(0f, 0f, layout.PanelWidth, layout.PanelHeight);
+        _panel.SetBounds(0f, layout.PanelTop, layout.PanelWidth, layout.PanelHeight);
         for (var index = 0; index < _items.Length; index++)
         {
             _items[index]?.ApplyLayout(layout.ItemBounds(index));
@@ -162,6 +162,7 @@ internal sealed class DockVisualTree : IDisposable
 
         var radius = Math.Clamp(panelCornerRadiusDip, 0f, MathF.Min(layout.PanelWidth, layout.PanelHeight) / 2f);
         var panel = composition.CreateRoundedRectangle(layout.PanelWidth, layout.PanelHeight, radius, theme.PanelColor);
+        panel.SetBounds(0f, layout.PanelTop, layout.PanelWidth, layout.PanelHeight);
         var items = new DockItemVisual?[layout.ItemCount];
         var tree = new DockVisualTree(panel, items);
         var layoutGeneration = 1;
@@ -196,7 +197,7 @@ internal sealed class DockVisualTree : IDisposable
                     hoverScale,
                     log);
                 items[index] = item;
-                panel.AddChild(item.Slot);
+                composition.Root.AddChild(item.Slot);
             }
 
             return tree;

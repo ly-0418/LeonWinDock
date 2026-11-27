@@ -75,11 +75,17 @@ public sealed record DockTheme
 /// <summary>Dock 模块的配置。本阶段由代码构造，尚未接入设置存储。</summary>
 public sealed record DockOptions
 {
-    /// <summary>面板宽度，DIP。</summary>
-    public float PanelWidthDip { get; init; } = 620f;
+    /// <summary>
+    /// 显式覆盖条体宽度，DIP；0 表示按项目数量、图标、间距和左右内边距推导。
+    /// 仅用于测试与极端尺寸防线，生产路径使用 0。
+    /// </summary>
+    public float PanelWidthDip { get; init; }
 
-    /// <summary>面板高度，DIP。</summary>
-    public float PanelHeightDip { get; init; } = 80f;
+    /// <summary>
+    /// 显式覆盖窗口客户区高度，DIP；0 表示按 hover 视觉峰值、底部内边距和顶部缓冲推导。
+    /// 仅用于测试与极端尺寸防线，生产路径使用 0。
+    /// </summary>
+    public float PanelHeightDip { get; init; }
 
     /// <summary>面板圆角半径，DIP。</summary>
     public float PanelCornerRadiusDip { get; init; } = 26f;
@@ -110,14 +116,14 @@ public sealed record DockOptions
 
     internal void Validate()
     {
-        if (PanelWidthDip <= 0f || PanelHeightDip <= 0f)
+        if (PanelWidthDip < 0f || PanelHeightDip < 0f)
         {
-            throw new ArgumentException("面板宽高必须为正数。", nameof(PanelWidthDip));
+            throw new ArgumentException("面板宽高覆盖值不能为负数；0 表示自动推导。", nameof(PanelWidthDip));
         }
 
-        if (PanelCornerRadiusDip < 0f || (PanelCornerRadiusDip * 2f) > MathF.Min(PanelWidthDip, PanelHeightDip))
+        if (PanelCornerRadiusDip < 0f)
         {
-            throw new ArgumentException("面板圆角半径必须介于 0 与短边一半之间。", nameof(PanelCornerRadiusDip));
+            throw new ArgumentException("面板圆角半径不能为负数。", nameof(PanelCornerRadiusDip));
         }
 
         if (BottomMarginDip < 0f)
