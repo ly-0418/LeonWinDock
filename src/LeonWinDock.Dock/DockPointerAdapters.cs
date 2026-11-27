@@ -164,7 +164,7 @@ internal sealed class IslandPointerAdapter : IDisposable
 internal sealed class WindowMessagePointerAdapter : IDisposable
 {
     private readonly NativeWindow _window;
-    private readonly float _scale;
+    private float _scale;
     private readonly Action<DockPointerEvent> _process;
     private readonly DockButtonTrackerHolder _buttons;
 
@@ -223,6 +223,17 @@ internal sealed class WindowMessagePointerAdapter : IDisposable
 
         // 按键消息已处理，不再交给默认窗口过程（避免它再生成 WM_CONTEXTMENU 等派生消息）。
         return kind is MouseMessageKind.Move or MouseMessageKind.Leave ? null : 0;
+    }
+
+    /// <summary>DPI 变化时更新客户区像素到 DIP 的换算系数。</summary>
+    internal void UpdateScale(float scale)
+    {
+        if (!float.IsFinite(scale) || scale <= 0f)
+        {
+            throw new ArgumentOutOfRangeException(nameof(scale), scale, "DPI 缩放系数必须是正数。");
+        }
+
+        _scale = scale;
     }
 
     /// <summary>

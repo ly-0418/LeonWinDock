@@ -34,6 +34,7 @@ public sealed record PrimaryDisplayInfo(PixelRect Bounds, PixelRect WorkArea, ui
 public static class DisplayMetrics
 {
     private const uint MonitorDefaultToPrimary = 1;
+    private const uint MonitorDefaultToNearest = 2;
     private const int MdtEffectiveDpi = 0;
     private const uint DefaultDpi = 96;
 
@@ -49,10 +50,35 @@ public static class DisplayMetrics
             throw new Win32Exception(Marshal.GetLastWin32Error(), "获取主显示器句柄失败。");
         }
 
+        return ReadMonitor(monitor);
+    }
+
+    /// <summary>读取窗口所在显示器的范围、工作区与 DPI；窗口无效时回退到主显示器。</summary>
+    public static PrimaryDisplayInfo GetForWindow(nint hwnd)
+    {
+        var monitor = hwnd == 0
+            ? 0
+            : NativeMethods.MonitorFromWindow(hwnd, MonitorDefaultToNearest);
+        if (monitor == 0)
+        {
+            return GetPrimary();
+        }
+
+        return ReadMonitor(monitor);
+    }
+
+    /// <summary>读取窗口当前 DPI；窗口句柄无效时返回 0。</summary>
+    public static uint GetWindowDpi(nint hwnd) => NativeMethods.GetDpiForWindow(hwnd);
+
+    /// <summary>读取系统 DPI；用于诊断进程启动时的系统级视图。</summary>
+    public static uint GetSystemDpi() => NativeMethods.GetDpiForSystem();
+
+    private static PrimaryDisplayInfo ReadMonitor(nint monitor)
+    {
         var info = new MonitorInfo { CbSize = Marshal.SizeOf<MonitorInfo>() };
         if (!NativeMethods.GetMonitorInfo(monitor, ref info))
         {
-            throw new Win32Exception(Marshal.GetLastWin32Error(), "读取主显示器信息失败。");
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "读取显示器信息失败。");
         }
 
         var dpi = DefaultDpi;

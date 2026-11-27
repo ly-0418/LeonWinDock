@@ -1,9 +1,11 @@
+using LeonWinDock.Core.Apps;
+using LeonWinDock.Core.Diagnostics;
 using LeonWinDock.Platform.Windows.Composition;
 
 namespace LeonWinDock.Dock;
 
 /// <summary>
-/// Dock 的视觉树：面板、每个项目的固定布局槽、槽内的可变形容器、底板与中央符号。
+/// Dock 的视觉树：面板、每个项目的固定布局槽、槽内的可变形容器、底板、glyph 与图标 presenter。
 /// 固定槽保持基础布局与逻辑命中区域不变；缩放、非等比形变和水平偏移只作用于槽内的可变形容器。
 /// 只负责创建视觉节点和设置目标状态，不处理鼠标，也不保存交互状态。
 /// 所有成员只在窗口拥有线程上调用。
@@ -15,32 +17,127 @@ internal sealed class DockVisualTree : IDisposable
     private const float PlateRadiusRatio = 0.28f;
 
     private readonly CompositionVisualNode _panel;
-    private readonly CompositionVisualNode[] _itemSlots;
-    private readonly CompositionVisualNode[] _deformNodes;
+    private readonly DockItemVisual?[] _items;
+    private int _dpiGeneration = 1;
     private bool _disposed;
 
-    private DockVisualTree(
-        CompositionVisualNode panel,
-        CompositionVisualNode[] itemSlots,
-        CompositionVisualNode[] deformNodes)
+    private DockVisualTree(CompositionVisualNode panel, DockItemVisual?[] items)
     {
         _panel = panel;
-        _itemSlots = itemSlots;
-        _deformNodes = deformNodes;
+        _items = items;
     }
 
     /// <summary>面板节点。</summary>
     public CompositionVisualNode Panel => _panel;
 
     /// <summary>项目容器数量。</summary>
-    public int ItemCount => _itemSlots.Length;
+    public int ItemCount => _items.Length;
 
     /// <summary>指定项目当前是否有一个尚未停止或替换的 Jelly 动画，供诊断与桌面集成测试读取。</summary>
     internal bool IsItemJellyAnimating(int index)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ValidateIndex(index);
-        return _deformNodes[index].IsJellyAnimating;
+        return ItemAt(index).Deform.IsJellyAnimating;
+    }
+
+    internal bool IsIconReadyForTest(int index) => ItemAt(index).IsIconReady;
+
+    internal bool IsGlyphVisibleForTest(int index) => ItemAt(index).IsGlyphVisible;
+
+    internal int IconPixelWidthForTest(int index) => ItemAt(index).IconPixelWidth;
+
+    internal int TargetPixelSizeForTest(int index) => ItemAt(index).TargetPixelSize;
+
+    internal float DisplaySizeDipForTest(int index) => ItemAt(index).DisplaySizeDip;
+
+    internal int IconNodeCount
+    {
+        get
+        {
+            var count = 0;
+            foreach (var item in _items)
+            {
+                if (item?.IsIconReady == true)
+                {
+                    count++;
+                }
+            }
+
+            return count;
+        }
+    }
+
+    internal int ReadyIconCount => IconNodeCount;
+
+    internal int PendingIconCount
+    {
+        get
+        {
+            var count = 0;
+            foreach (var item in _items)
+            {
+                if (item?.IsIconPending == true)
+                {
+                    count++;
+                }
+            }
+
+            return count;
+        }
+    }
+
+    /// <summary>DPI 变化：更新每个 presenter 的目标桶与 Sprite DIP，并递增 DPI 代次。</summary>
+    internal void UpdateDpi(float dpiScale, float itemSizeDip, int dpiGeneration)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (dpiGeneration <= _dpiGeneration)
+        {
+            throw new ArgumentOutOfRangeException(nameof(dpiGeneration), "DPI 代次必须递增。");
+        }
+
+        _dpiGeneration = dpiGeneration;
+        foreach (var item in _items)
+        {
+            item?.UpdateDpi(dpiScale, itemSizeDip, dpiGeneration);
+        }
+    }
+
+    /// <summary>按当前布局重新设置面板和项目槽的 DIP 边界，不重建视觉树。</summary>
+    internal void ApplyLayout(DockLayout layout)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentNullException.ThrowIfNull(layout);
+        if (layout.ItemCount != _items.Length)
+        {
+            throw new ArgumentException("布局项目数量与现有视觉树不一致。", nameof(layout));
+        }
+
+        _panel.SetBounds(0f, 0f, layout.PanelWidth, layout.PanelHeight);
+        for (var index = 0; index < _items.Length; index++)
+        {
+            _items[index]?.ApplyLayout(layout.ItemBounds(index));
+        }
+    }
+
+    /// <summary>设备丢失恢复：释放所有图标节点并恢复 glyph，随后才能释放旧 renderer。</summary>
+    internal void ReleaseIconNodesForRecovery()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        foreach (var item in _items)
+        {
+            item?.ReleaseIconNodeForRecovery();
+        }
+    }
+
+    /// <summary>设备丢失恢复：把所有 presenter 切到重建后的 renderer。</summary>
+    internal void ReplaceRenderer(CompositionPngRenderer? renderer)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        foreach (var item in _items)
+        {
+            item?.ReplaceRenderer(renderer);
+        }
     }
 
     /// <summary>
@@ -51,7 +148,13 @@ internal sealed class DockVisualTree : IDisposable
         CompositionHost composition,
         DockLayout layout,
         DockTheme theme,
-        float panelCornerRadiusDip)
+        float panelCornerRadiusDip,
+        IReadOnlyList<DockIconBinding>? iconBindings = null,
+        IAppIconProvider? iconProvider = null,
+        CompositionPngRenderer? iconRenderer = null,
+        float dpiScale = 1f,
+        float hoverScale = 1.3f,
+        ILogSink? log = null)
     {
         ArgumentNullException.ThrowIfNull(composition);
         ArgumentNullException.ThrowIfNull(layout);
@@ -59,9 +162,10 @@ internal sealed class DockVisualTree : IDisposable
 
         var radius = Math.Clamp(panelCornerRadiusDip, 0f, MathF.Min(layout.PanelWidth, layout.PanelHeight) / 2f);
         var panel = composition.CreateRoundedRectangle(layout.PanelWidth, layout.PanelHeight, radius, theme.PanelColor);
-        var itemSlots = new CompositionVisualNode[layout.ItemCount];
-        var deformNodes = new CompositionVisualNode[layout.ItemCount];
-        var tree = new DockVisualTree(panel, itemSlots, deformNodes);
+        var items = new DockItemVisual?[layout.ItemCount];
+        var tree = new DockVisualTree(panel, items);
+        var layoutGeneration = 1;
+        var dpiGeneration = 1;
 
         try
         {
@@ -69,15 +173,30 @@ internal sealed class DockVisualTree : IDisposable
 
             for (var index = 0; index < layout.ItemCount; index++)
             {
-                var (slot, deform) = CreateItem(
+                var binding = iconBindings is not null && index < iconBindings.Count
+                    ? iconBindings[index]
+                    : null;
+                var targetPixelSize = binding is not null
+                    ? DockIconTarget.Resolve(layout.ItemSize, hoverScale, dpiScale)
+                    : 0;
+                var item = CreateItem(
                     composition,
                     index,
                     layout.ItemBounds(index),
                     theme.ItemColorAt(index),
-                    theme.GlyphColor);
-                itemSlots[index] = slot;
-                deformNodes[index] = deform;
-                panel.AddChild(slot);
+                    theme.GlyphColor,
+                    binding,
+                    iconProvider,
+                    iconRenderer,
+                    layoutGeneration,
+                    dpiGeneration,
+                    targetPixelSize,
+                    layout.ItemSize,
+                    dpiScale,
+                    hoverScale,
+                    log);
+                items[index] = item;
+                panel.AddChild(item.Slot);
             }
 
             return tree;
@@ -97,7 +216,7 @@ internal sealed class DockVisualTree : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ValidateIndex(index);
-        _deformNodes[index].StartScaleAnimation(targetScale, duration);
+        ItemAt(index).Deform.StartScaleAnimation(targetScale, duration);
     }
 
     /// <summary>
@@ -108,7 +227,7 @@ internal sealed class DockVisualTree : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ValidateIndex(index);
-        _deformNodes[index].StartJellyAnimation(
+        ItemAt(index).Deform.StartJellyAnimation(
             target.ScaleX,
             target.ScaleY,
             target.OffsetX,
@@ -125,24 +244,57 @@ internal sealed class DockVisualTree : IDisposable
 
         _disposed = true;
 
-        // 释放面板即级联释放全部固定槽与可变形容器；面板已挂在合成根节点上时，会先从根节点摘除。
+        // 必须先释放每个图标节点，再释放 panel；否则 panel 级联会先释放 icon wrapper。
+        foreach (var item in _items)
+        {
+            try
+            {
+                item?.Dispose();
+            }
+            catch
+            {
+                // 单个图标释放失败不能阻止整棵树继续释放；真实错误由 presenter/节点层记录。
+            }
+        }
+
         _panel.Dispose();
+    }
+
+    private DockItemVisual ItemAt(int index)
+    {
+        var item = _items[index];
+        if (item is null)
+        {
+            throw new InvalidOperationException($"Dock 项目 {index} 尚未创建完成。");
+        }
+
+        return item;
     }
 
     private void ValidateIndex(int index)
     {
-        if (index < 0 || index >= _itemSlots.Length)
+        if (index < 0 || index >= _items.Length)
         {
             throw new ArgumentOutOfRangeException(nameof(index));
         }
     }
 
-    private static (CompositionVisualNode Slot, CompositionVisualNode Deform) CreateItem(
+    private static DockItemVisual CreateItem(
         CompositionHost composition,
         int index,
         DockRect bounds,
         RgbaColor plateColor,
-        RgbaColor glyphColor)
+        RgbaColor glyphColor,
+        DockIconBinding? binding,
+        IAppIconProvider? iconProvider,
+        CompositionPngRenderer? iconRenderer,
+        int layoutGeneration,
+        int dpiGeneration,
+        int targetPixelSize,
+        float displaySizeDip,
+        float dpiScale,
+        float hoverScale,
+        ILogSink? log)
     {
         // 固定槽不参与缩放与偏移，保证基础布局和逻辑命中区域在视觉变形时保持稳定。
         var slot = composition.CreateContainerVisual();
@@ -172,6 +324,28 @@ internal sealed class DockVisualTree : IDisposable
         glyph.SetBounds((bounds.Width - glyphSize) / 2f, (bounds.Height - glyphSize) / 2f, glyphSize, glyphSize);
         deform.AddChild(glyph);
 
-        return (slot, deform);
+        DockIconPresenter? presenter = null;
+        if (binding is not null)
+        {
+            presenter = new DockIconPresenter(
+                iconRenderer,
+                iconProvider,
+                composition.TryScheduleOwnerThread,
+                Environment.CurrentManagedThreadId,
+                binding,
+                layoutGeneration,
+                dpiGeneration,
+                targetPixelSize,
+                displaySizeDip,
+                dpiScale,
+                hoverScale,
+                deform,
+                glyph,
+                log);
+        }
+
+        var item = new DockItemVisual(slot, deform, plate, glyph, presenter);
+        presenter?.Start();
+        return item;
     }
 }

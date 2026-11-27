@@ -21,10 +21,18 @@ internal static class Win32Constants
     internal const uint WmRButtonDown = 0x0204;
     internal const uint WmRButtonUp = 0x0205;
     internal const uint WmMouseLeave = 0x02A3;
+    internal const uint WmSettingChange = 0x001A;
+    internal const uint WmDisplayChange = 0x007E;
+    internal const uint WmDpiChanged = 0x02E0;
+    internal const uint WmDpiChangedBeforeParent = 0x02E2;
+    internal const uint WmDpiChangedAfterParent = 0x02E3;
 
     internal const int GwlStyle = -16;
     internal const int GwlUserData = -21;
     internal const int GwlExStyle = -20;
+    internal const int GwlWndProc = -4;
+
+    internal const int WhCallWndProc = 4;
 
     internal const int SwHide = 0;
     internal const int SwShow = 5;
@@ -149,6 +157,16 @@ public struct NativeRect
     public int Top;
     public int Right;
     public int Bottom;
+}
+
+/// <summary>WH_CALLWNDPROC 钩子的消息结构（CWPSTRUCT）。</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct CallWndProcStruct
+{
+    public nint LParam;
+    public nint WParam;
+    public uint Message;
+    public nint Hwnd;
 }
 
 /// <summary>显示器信息（MONITORINFO）。</summary>

@@ -69,6 +69,15 @@ public sealed record DockDiagnostics
     /// <summary>最近一次有效指针事件的 X 坐标，DIP；没有坐标时为 NaN。</summary>
     public float PointerXDip { get; init; } = float.NaN;
 
+    /// <summary>当前存活的图标节点数。</summary>
+    public int IconNodeCount { get; init; }
+
+    /// <summary>已经拥有图标的项目数。</summary>
+    public int ReadyIconCount { get; init; }
+
+    /// <summary>仍在等待 provider 结果的项目数。</summary>
+    public int PendingIconCount { get; init; }
+
     /// <summary>当前是否仍有非默认的 Jelly 目标。</summary>
     public bool IsJellyActive { get; init; }
 

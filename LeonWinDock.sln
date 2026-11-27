@@ -29,6 +29,8 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{0AB3BF05
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LeonWinDock.Platform.Windows.IntegrationTests", "tests\LeonWinDock.Platform.Windows.IntegrationTests\LeonWinDock.Platform.Windows.IntegrationTests.csproj", "{4079DBB3-F3BA-4EAA-8EA7-1F6D0490F496}"
 EndProject
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "LeonWinDock.Shell.Tests", "tests\LeonWinDock.Shell.Tests\LeonWinDock.Shell.Tests.csproj", "{473117FC-E29D-40B7-943D-C97998925643}"
+EndProject
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{827E0CD3-B72D-47B6-A68D-7590B98EB39B}"
 EndProject
 Global
@@ -185,6 +187,18 @@ Global
 		{A1B2C3D4-0009-4E5F-8A9B-000000000009}.Release|Any CPU.Build.0 = Release|Any CPU
 		{A1B2C3D4-0009-4E5F-8A9B-000000000009}.Release|x86.ActiveCfg = Release|Any CPU
 		{A1B2C3D4-0009-4E5F-8A9B-000000000009}.Release|x86.Build.0 = Release|Any CPU
+		{473117FC-E29D-40B7-943D-C97998925643}.Debug|x64.ActiveCfg = Debug|x64
+		{473117FC-E29D-40B7-943D-C97998925643}.Debug|x64.Build.0 = Debug|x64
+		{473117FC-E29D-40B7-943D-C97998925643}.Debug|Any CPU.ActiveCfg = Debug|x64
+		{473117FC-E29D-40B7-943D-C97998925643}.Debug|Any CPU.Build.0 = Debug|x64
+		{473117FC-E29D-40B7-943D-C97998925643}.Debug|x86.ActiveCfg = Debug|x64
+		{473117FC-E29D-40B7-943D-C97998925643}.Debug|x86.Build.0 = Debug|x64
+		{473117FC-E29D-40B7-943D-C97998925643}.Release|x64.ActiveCfg = Release|x64
+		{473117FC-E29D-40B7-943D-C97998925643}.Release|x64.Build.0 = Release|x64
+		{473117FC-E29D-40B7-943D-C97998925643}.Release|Any CPU.ActiveCfg = Release|x64
+		{473117FC-E29D-40B7-943D-C97998925643}.Release|Any CPU.Build.0 = Release|x64
+		{473117FC-E29D-40B7-943D-C97998925643}.Release|x86.ActiveCfg = Release|x64
+		{473117FC-E29D-40B7-943D-C97998925643}.Release|x86.Build.0 = Release|x64
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -192,5 +206,6 @@ Global
 	GlobalSection(NestedProjects) = preSolution
 		{4079DBB3-F3BA-4EAA-8EA7-1F6D0490F496} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
 		{A1B2C3D4-000B-4E5F-8A9B-00000000000B} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
+		{473117FC-E29D-40B7-943D-C97998925643} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
 	EndGlobalSection
 EndGlobal

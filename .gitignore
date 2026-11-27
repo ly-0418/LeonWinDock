@@ -38,3 +38,8 @@ Thumbs.db
 .env.*
 *.pfx
 *.snk
+
+# 本地文档、AI 配置与协作包（禁止提交/推送远程）
+docs/
+LeonWinDock_Doubao_AI_Kit/
+AGENTS.md

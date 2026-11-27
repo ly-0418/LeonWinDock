@@ -124,7 +124,7 @@ internal sealed class DockInputCoordinator : IDisposable
 
     private readonly DockInteractionController _controller;
     private readonly NativeWindow _window;
-    private readonly float _scale;
+    private float _scale;
     private readonly ILogSink? _log;
     private readonly DockInputRoutingState _state = new();
     private readonly DockButtonTrackerHolder _buttons = new();
@@ -163,6 +163,18 @@ internal sealed class DockInputCoordinator : IDisposable
 
     /// <summary>窗口显示后经过的毫秒数；未显示或已经切换后停止累计。</summary>
     public double ElapsedMilliseconds => _sinceShown.IsRunning ? _sinceShown.Elapsed.TotalMilliseconds : 0;
+
+    /// <summary>DPI 变化时同步窗口消息回退的像素换算；内容区指针源使用 DIP，不需要更新。</summary>
+    public void UpdateScale(float scale)
+    {
+        if (!float.IsFinite(scale) || scale <= 0f)
+        {
+            throw new ArgumentOutOfRangeException(nameof(scale), scale, "DPI 缩放系数必须是正数。");
+        }
+
+        _scale = scale;
+        _windowFallback?.UpdateScale(scale);
+    }
 
     /// <summary>窗口显示后调用：在确认内容区输入可用之前，先安装窗口消息临时回退。</summary>
     public void OnWindowShown()

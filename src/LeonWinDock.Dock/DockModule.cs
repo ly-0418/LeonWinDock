@@ -1,6 +1,8 @@
+using LeonWinDock.Core.Apps;
 using LeonWinDock.Core.Diagnostics;
 using LeonWinDock.Core.Modules;
 using LeonWinDock.Platform.Windows.Composition;
+using LeonWinDock.Platform.Windows.Windowing;
 
 namespace LeonWinDock.Dock;
 
@@ -22,10 +24,13 @@ public sealed class DockModule : IModule, IDisposable
     private readonly DockOptions _options;
     private readonly ILogSink? _log;
     private readonly DockInputMode _inputMode;
+    private readonly IAppIconProvider? _iconProvider;
+    private readonly IReadOnlyList<DockIconBinding>? _iconBindings;
     private readonly TaskCompletionSource _stoppedCompletion = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     private DockWindow? _window;
     private CompositionHost? _composition;
+    private CompositionPngRenderer? _iconRenderer;
     private DockVisualTree? _visuals;
     private DockInteractionState? _state;
     private DockInteractionController? _controller;
@@ -36,6 +41,10 @@ public sealed class DockModule : IModule, IDisposable
     private DockLayout? _layout;
     private DockWindowPlacement _placement;
     private int _ownerThreadId = -1;
+    private int _dpiGeneration = 1;
+    private bool _iconRecoveryPending;
+    private bool _iconRecoveryFailed;
+    private int _iconRecoveryAttempts;
     private bool _started;
     private volatile bool _stopped;
     private bool _loopRunning;
@@ -44,16 +53,41 @@ public sealed class DockModule : IModule, IDisposable
     /// <param name="options">Dock 配置；为 null 时使用默认配置。</param>
     /// <param name="log">日志输出；为 null 时不记录日志。</param>
     public DockModule(DockOptions? options = null, ILogSink? log = null)
-        : this(options, log, DockInputMode.IslandPointer)
+        : this(options, log, null, null, DockInputMode.IslandPointer)
+    {
+    }
+
+    /// <summary>
+    /// 生产装配入口：Shell 注入唯一 provider 与每个 Dock 项的图标输入。
+    /// Dock 不拥有 provider，也不在此处 Dispose 它。
+    /// </summary>
+    public DockModule(
+        DockOptions? options,
+        ILogSink? log,
+        IAppIconProvider? iconProvider,
+        IReadOnlyList<DockIconBinding>? iconBindings)
+        : this(options, log, iconProvider, iconBindings, DockInputMode.IslandPointer)
     {
     }
 
     /// <summary>仅供测试使用：显式选择输入来源，例如同时接入窗口消息适配器以用 PostMessage 注入输入。</summary>
     internal DockModule(DockOptions? options, ILogSink? log, DockInputMode inputMode)
+        : this(options, log, null, null, inputMode)
+    {
+    }
+
+    internal DockModule(
+        DockOptions? options,
+        ILogSink? log,
+        IAppIconProvider? iconProvider,
+        IReadOnlyList<DockIconBinding>? iconBindings,
+        DockInputMode inputMode)
     {
         _options = options ?? DockOptions.Default;
         _log = log;
         _inputMode = inputMode;
+        _iconProvider = iconProvider;
+        _iconBindings = iconBindings;
     }
 
     /// <inheritdoc />
@@ -64,6 +98,12 @@ public sealed class DockModule : IModule, IDisposable
 
     /// <summary>在面板上点击了右键。在窗口拥有线程上触发。</summary>
     public event EventHandler? ContextMenuRequested;
+
+    /// <summary>
+    /// 诊断用：转发底层原生窗口的 DPI/显示变化消息观测。
+    /// 默认无订阅者，不改变 DPI 处理逻辑；仅用于在线诊断开关。
+    /// </summary>
+    public event EventHandler<WindowMessageTraceEventArgs>? WindowMessageTrace;
 
     /// <summary>是否已启动且尚未停止。</summary>
     public bool IsStarted => _started && !_stopped;
@@ -128,6 +168,12 @@ public sealed class DockModule : IModule, IDisposable
     {
         EnsureWindow("显示");
         _window!.Show();
+
+        // Show 之后 SDK 桌面桥接层可能才完成窗口子类安装；再刷新一次，确保过滤器在顶层。
+        if (!_window.Window.InstallDpiMessageFilter())
+        {
+            _log?.Write(LogLevel.Warning, Name, "显示后刷新 DPI 消息过滤器失败；在线 DPI 更新可能仍被桥接层拦截。");
+        }
 
         // 桥接连接后仍有一小段输入空窗（阶段三点一实测约 180～240 ms）。
         // 显示之后先由窗口消息兜住这段时间的鼠标，首个内容区事件到达时自动切换并停用回退。
@@ -206,6 +252,9 @@ public sealed class DockModule : IModule, IDisposable
             PanelWidthDip = layout?.PanelWidth ?? 0f,
             PanelHeightDip = layout?.PanelHeight ?? 0f,
             PointerXDip = controller?.PointerXDip ?? float.NaN,
+            IconNodeCount = _visuals?.IconNodeCount ?? 0,
+            ReadyIconCount = _visuals?.ReadyIconCount ?? 0,
+            PendingIconCount = _visuals?.PendingIconCount ?? 0,
             IsJellyActive = controller?.IsJellyActive ?? false,
             JellyTargets = controller is null ? Array.Empty<DockJellyTarget>() : controller.CurrentTargets.ToArray(),
         };
@@ -229,6 +278,58 @@ public sealed class DockModule : IModule, IDisposable
     /// <summary>仅供完整模块测试：读取指定项目是否仍有 Jelly 动画在运行。</summary>
     internal bool IsItemJellyAnimatingForTest(int index)
         => _visuals?.IsItemJellyAnimating(index) ?? false;
+
+    internal bool IsIconReadyForTest(int index)
+        => _visuals?.IsIconReadyForTest(index) ?? false;
+
+    internal bool IsGlyphVisibleForTest(int index)
+        => _visuals?.IsGlyphVisibleForTest(index) ?? true;
+
+    internal int IconPixelWidthForTest(int index)
+        => _visuals?.IconPixelWidthForTest(index) ?? 0;
+
+    internal int TargetPixelSizeForTest(int index)
+        => _visuals?.TargetPixelSizeForTest(index) ?? 0;
+
+    internal float DisplaySizeDipForTest(int index)
+        => _visuals?.DisplaySizeDipForTest(index) ?? 0f;
+
+    /// <summary>
+    /// 测试入口：直接触发窗口 DPI 更新路径，不向合成窗口投递合成 WM_DPICHANGED。
+    /// 仅用于桌面集成测试，生产路径仍是 NativeWindow 的 DpiChanged 事件。
+    /// </summary>
+    internal void ApplyDpiForTest(int dpi)
+        => _window?.ApplyDpiForTest(dpi);
+
+    internal int IconRendererGenerationForTest => _iconRenderer?.Generation ?? -1;
+
+    internal bool IconRendererIsLostForTest => _iconRenderer?.IsDeviceLost ?? false;
+
+    internal bool IconRecoveryFailedForTest => _iconRecoveryFailed;
+
+    internal int IconRecoveryAttemptsForTest => _iconRecoveryAttempts;
+
+    /// <summary>测试入口：让下一次 renderer 重建受控失败。</summary>
+    internal void FailNextIconRendererRebuildForTest()
+    {
+        var host = _composition
+            ?? throw new InvalidOperationException("Dock 没有可注入重建失败的 CompositionHost。");
+        var property = typeof(CompositionHost).GetProperty(
+            "FailNextCreateIconRendererForTest",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("找不到 renderer 重建失败注入入口。");
+        property.SetValue(host, true);
+    }
+    internal void ForceIconDeviceLostForTest(int hresult)
+    {
+        var renderer = _iconRenderer
+            ?? throw new InvalidOperationException("Dock 没有可注入设备丢失的图标 renderer。");
+        var method = typeof(CompositionPngRenderer).GetMethod(
+            "SimulateDeviceLostForTest",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("找不到设备丢失测试注入入口。");
+        method.Invoke(renderer, [hresult]);
+    }
 
     public void Dispose()
     {
@@ -261,6 +362,7 @@ public sealed class DockModule : IModule, IDisposable
         var ownerThreadId = Environment.CurrentManagedThreadId;
         var window = DockWindow.Create(_options);
         CompositionHost? composition = null;
+        DockVisualTree? visuals = null;
         IslandPointerAdapter? islandAdapter = null;
         WindowMessagePointerAdapter? messageAdapter = null;
         DockInputCoordinator? inputRouting = null;
@@ -272,9 +374,43 @@ public sealed class DockModule : IModule, IDisposable
 
             composition = new CompositionHost();
             composition.Attach(window.Handle);
+
+            // Windows App SDK 的桌面桥接层会在 Attach 后替换/子类化顶层窗口过程，并截获真实 WM_DPICHANGED。
+            // 这里在桥接层之外再装一层过滤器，只接管 WM_DPICHANGED，其余消息仍转发给原过程。
+            if (!window.Window.InstallDpiMessageFilter())
+            {
+                _log?.Write(LogLevel.Warning, Name, "DPI 消息过滤器安装失败；在线 DPI 更新可能仍被桥接层拦截。");
+            }
+            else
+            {
+                _log?.Write(LogLevel.Information, Name, $"DPI 消息过滤器模式：{window.Window.DpiFilterMode}。");
+            }
+
             composition.Resize(layout.PanelWidth, layout.PanelHeight);
 
-            var visuals = DockVisualTree.Create(composition, layout, _options.Theme, _options.PanelCornerRadiusDip);
+            // renderer 创建失败不阻止 Dock/glyph 启动；图标层退化为占位。
+            CompositionPngRenderer? renderer = null;
+            try
+            {
+                renderer = composition.CreateIconRenderer();
+                renderer.DeviceLost += OnIconRendererDeviceLost;
+            }
+            catch (Exception exception)
+            {
+                _log?.Write(LogLevel.Warning, Name, $"Composition 图标 renderer 创建失败，保留 glyph：{exception.Message}");
+            }
+
+            visuals = DockVisualTree.Create(
+                composition,
+                layout,
+                _options.Theme,
+                _options.PanelCornerRadiusDip,
+                _iconBindings,
+                _iconProvider,
+                renderer,
+                window.Scale,
+                _options.Layout.HoverScale,
+                _log);
             var state = new DockInteractionState(_options.Layout);
             state.HoverChanged += OnHoverChanged;
             state.ItemInvoked += OnItemInvoked;
@@ -310,12 +446,15 @@ public sealed class DockModule : IModule, IDisposable
             }
 
             window.Window.Closed += OnWindowClosed;
+            window.Window.MessageTrace += OnWindowMessageTrace;
+            window.DpiChanged += OnWindowDpiChanged;
 
             _items = items;
             _layout = layout;
             _placement = window.Placement;
             _window = window;
             _composition = composition;
+            _iconRenderer = renderer;
             _visuals = visuals;
             _state = state;
             _controller = controller;
@@ -329,11 +468,16 @@ public sealed class DockModule : IModule, IDisposable
         catch (Exception exception)
         {
             // 启动失败：按与关闭相同的顺序释放已创建的资源，不留下窗口或合成对象。
+            _iconRenderer?.DeviceLost -= OnIconRendererDeviceLost;
+            _iconRenderer = null;
             inputRouting?.Dispose();
             messageAdapter?.Dispose();
             islandAdapter?.Dispose();
+            visuals?.Dispose();
             composition?.Dispose();
             window.Window.Closed -= OnWindowClosed;
+            window.Window.MessageTrace -= OnWindowMessageTrace;
+            window.DpiChanged -= OnWindowDpiChanged;
             window.Dispose();
             _log?.Write(LogLevel.Error, Name, $"Dock 启动失败：{exception.Message}");
             throw;
@@ -347,6 +491,127 @@ public sealed class DockModule : IModule, IDisposable
         _stopped = true;
         _stoppedCompletion.TrySetResult();
         _log?.Write(LogLevel.Information, Name, "Dock 窗口已关闭，资源已释放。");
+    }
+
+    private void OnWindowMessageTrace(object? sender, WindowMessageTraceEventArgs e)
+        => WindowMessageTrace?.Invoke(this, e);
+
+    private void OnWindowDpiChanged(object? sender, DockDpiChangedEventArgs e)
+    {
+        if (_stopped || _window is null || _visuals is null || _composition is null)
+        {
+            return;
+        }
+
+        if (Environment.CurrentManagedThreadId != _ownerThreadId)
+        {
+            _log?.Write(LogLevel.Warning, Name, "忽略非拥有线程上的 DPI 变化通知。");
+            return;
+        }
+
+        var scale = e.Scale;
+        var layout = _layout;
+        if (layout is null)
+        {
+            return;
+        }
+
+        _dpiGeneration++;
+        _placement = e.Placement;
+        _controller?.Reset();
+        _visuals.ApplyLayout(layout);
+        _visuals.UpdateDpi(scale, layout.ItemSize, _dpiGeneration);
+        _inputRouting?.UpdateScale(scale);
+        _messageAdapter?.UpdateScale(scale);
+
+        // 合成树尺寸使用 DIP；不在 WM_DPICHANGED 分发栈内直接 RequestSize，
+        // 而是排到拥有线程下一轮，避免 SDK 内容区在消息分发中重入。
+        var composition = _composition;
+        var panelWidth = layout.PanelWidth;
+        var panelHeight = layout.PanelHeight;
+        if (!composition.TryPostOwnerThread(() => composition.Resize(panelWidth, panelHeight)))
+        {
+            _log?.Write(LogLevel.Warning, Name, "无法排队更新 Composition 内容区尺寸。");
+        }
+
+        _log?.Write(
+            LogLevel.Information,
+            Name,
+            $"DPI 变化：缩放 {scale:0.##}，窗口 {e.Placement.Width}×{e.Placement.Height} 像素，"
+            + $"客户区 {_window.ClientWidthDip:0.#}×{_window.ClientHeightDip:0.#} DIP，"
+            + $"图标目标 {DockIconTarget.Resolve(layout.ItemSize, _options.Layout.HoverScale, scale)} px，代次 {_dpiGeneration}。");
+    }
+
+    private void OnIconRendererDeviceLost(object? sender, CompositionDeviceLostEventArgs e)
+    {
+        if (_stopped || _disposed || _composition is null || _visuals is null)
+        {
+            return;
+        }
+
+        if (_iconRecoveryPending)
+        {
+            return;
+        }
+
+        _iconRecoveryPending = true;
+        _log?.Write(
+            LogLevel.Warning,
+            Name,
+            $"图标 renderer 设备丢失：0x{e.HResult:X8}，代次 {e.Generation}；排队重建。");
+
+        // 不能在渲染失败调用栈内同步释放 renderer，投递到拥有线程的下一次队列机会。
+        var scheduled = _composition.TryPostOwnerThread(() => RecoverIconRenderer(sender as CompositionPngRenderer));
+        if (!scheduled)
+        {
+            _iconRecoveryPending = false;
+            _log?.Write(LogLevel.Warning, Name, "无法排队图标 renderer 重建；保持 glyph，不重试。");
+        }
+    }
+
+    private void RecoverIconRenderer(CompositionPngRenderer? failedRenderer)
+    {
+        _iconRecoveryPending = false;
+        if (_stopped || _disposed || _composition is null || _visuals is null)
+        {
+            return;
+        }
+
+        if (!ReferenceEquals(_iconRenderer, failedRenderer))
+        {
+            // 另一个恢复已经完成，旧通知直接丢弃。
+            return;
+        }
+
+        _iconRecoveryAttempts++;
+        try
+        {
+            // 先释放所有节点并显示 glyph，再释放旧 renderer；顺序与正常关闭一致。
+            _visuals.ReleaseIconNodesForRecovery();
+            failedRenderer?.DeviceLost -= OnIconRendererDeviceLost;
+            _iconRenderer = null;
+            _composition.ReleaseIconRenderer();
+
+            var replacement = _composition.CreateIconRenderer();
+            replacement.DeviceLost += OnIconRendererDeviceLost;
+            _iconRenderer = replacement;
+            _iconRecoveryFailed = false;
+            _visuals.ReplaceRenderer(replacement);
+            _log?.Write(
+                LogLevel.Information,
+                Name,
+                $"图标 renderer 已重建，新代次 {replacement.Generation}；重新请求当前 PNG 缓存。");
+        }
+        catch (Exception exception)
+        {
+            _iconRecoveryFailed = true;
+            _iconRenderer = null;
+            _visuals.ReleaseIconNodesForRecovery();
+            _log?.Write(
+                LogLevel.Error,
+                Name,
+                $"图标 renderer 重建失败，保持 glyph，不无限重试：0x{exception.HResult:X8} {exception.Message}");
+        }
     }
 
     private void ReleaseComposition()
@@ -380,6 +645,9 @@ public sealed class DockModule : IModule, IDisposable
         _visuals?.Dispose();
         _visuals = null;
 
+        _iconRenderer?.DeviceLost -= OnIconRendererDeviceLost;
+        _iconRenderer = null;
+
         if (_composition is not null)
         {
             _composition.Dispose();
@@ -392,6 +660,8 @@ public sealed class DockModule : IModule, IDisposable
         if (_window is not null)
         {
             _window.Window.Closed -= OnWindowClosed;
+            _window.Window.MessageTrace -= OnWindowMessageTrace;
+            _window.DpiChanged -= OnWindowDpiChanged;
             _window.Dispose();
             _window = null;
         }

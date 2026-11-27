@@ -20,9 +20,13 @@ public sealed class CompositionHost : ICompositionHost, IDisposable
     private InputPointerSource? _pointerSource;
     private DispatcherQueueScope? _dispatcherQueueScope;
     private CompositionVisualNode? _root;
+    private CompositionPngRenderer? _iconRenderer;
     private nint _windowHandle;
     private int _ownerThreadId = -1;
     private bool _disposed;
+
+    /// <summary>仅供集成测试：让下一次 renderer 创建以受控异常失败。</summary>
+    internal bool FailNextCreateIconRendererForTest { get; set; }
 
     /// <summary>当前系统是否启用桌面合成。Windows 10 及以上由 DWM 提供该能力。</summary>
     public bool IsSupported
@@ -220,6 +224,99 @@ public sealed class CompositionHost : ICompositionHost, IDisposable
         return CompositionVisualNode.CreateRoundedRectangle(_compositor!, _ownerThreadId, width, height, radius, color);
     }
 
+    /// <summary>当前仍存活的图标节点数，仅供释放验证与诊断使用。</summary>
+    public int ActiveIconNodeCount => _iconRenderer?.ActiveIconNodeCount ?? 0;
+
+    /// <summary>
+    /// 把 provider 的完成续体切回宿主线程。宿主已 detach/dispose 时返回 false；
+    /// 已经在宿主线程时直接执行并返回 true。
+    /// </summary>
+    public bool TryScheduleOwnerThread(Action action)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        if (_disposed || _island is null)
+        {
+            return false;
+        }
+
+        if (Environment.CurrentManagedThreadId == _ownerThreadId)
+        {
+            action();
+            return true;
+        }
+
+        var queue = _dispatcherQueueScope?.Queue;
+        return queue is not null && queue.TryEnqueue(() =>
+        {
+            if (!_disposed && _island is not null)
+            {
+                action();
+            }
+        });
+    }
+
+    /// <summary>
+    /// 总是把动作投递到宿主拥有线程，即使当前已经在拥有线程也只入队。
+    /// 用于设备丢失等“不能在失败调用栈内同步重建”的恢复路径。
+    /// </summary>
+    public bool TryPostOwnerThread(Action action)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        if (_disposed || _island is null)
+        {
+            return false;
+        }
+
+        var queue = _dispatcherQueueScope?.Queue;
+        return queue is not null && queue.TryEnqueue(() =>
+        {
+            if (!_disposed && _island is not null)
+            {
+                action();
+            }
+        });
+    }
+
+    /// <summary>
+    /// 获取本宿主的唯一 PNG renderer。重复调用抛出 <see cref="InvalidOperationException"/>；
+    /// 调用方不得在未释放节点前释放 renderer。
+    /// </summary>
+    public CompositionPngRenderer CreateIconRenderer()
+    {
+        EnsureAttached();
+        if (_iconRenderer is not null)
+        {
+            throw new InvalidOperationException("当前 CompositionHost 已经有一个图标 renderer；必须先释放旧实例。");
+        }
+
+        if (FailNextCreateIconRendererForTest)
+        {
+            FailNextCreateIconRendererForTest = false;
+            throw new InvalidOperationException("测试注入：图标 renderer 重建失败。");
+        }
+
+        _iconRenderer = new CompositionPngRenderer(_compositor!, _ownerThreadId);
+        return _iconRenderer;
+    }
+
+    /// <summary>释放当前 renderer；设备丢失重建时由 Dock 在无可存活节点后调用。</summary>
+    public void ReleaseIconRenderer()
+    {
+        if (_iconRenderer is null)
+        {
+            return;
+        }
+
+        if (_ownerThreadId != -1 && _ownerThreadId != Environment.CurrentManagedThreadId)
+        {
+            throw new InvalidOperationException(
+                $"Composition icon renderer 只能在绑定线程（{_ownerThreadId}）上释放，当前线程为 {Environment.CurrentManagedThreadId}。");
+        }
+
+        _iconRenderer.Dispose();
+        _iconRenderer = null;
+    }
+
     public void Dispose()
     {
         if (_disposed)
@@ -244,6 +341,11 @@ public sealed class CompositionHost : ICompositionHost, IDisposable
 
     private void Cleanup()
     {
+        if (_iconRenderer?.ActiveIconNodeCount > 0)
+        {
+            throw new InvalidOperationException("仍有图标节点存活，必须先由 Dock 释放节点，再释放 CompositionHost。");
+        }
+
         // 先解除指针事件订阅，避免内容区释放过程中回调到已释放的订阅方。
         if (_pointerSource is not null)
         {
@@ -255,6 +357,10 @@ public sealed class CompositionHost : ICompositionHost, IDisposable
             _pointerSource.PointerCaptureLost -= OnPointerCaptureLost;
             _pointerSource = null;
         }
+
+        // 图标节点已由 Dock 先释放；这里再释放 renderer，最后释放根视觉树。
+        _iconRenderer?.Dispose();
+        _iconRenderer = null;
 
         _root?.Dispose();
         _root = null;

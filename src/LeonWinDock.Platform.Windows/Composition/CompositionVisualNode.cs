@@ -188,6 +188,20 @@ public sealed class CompositionVisualNode : IDisposable
         _brush = brush;
     }
 
+    /// <summary>仅供 Platform 图标节点使用：把 surface brush 挂到 SpriteVisual，不接管其所有权。</summary>
+    internal void SetSurfaceBrush(CompositionSurfaceBrush brush)
+    {
+        ArgumentNullException.ThrowIfNull(brush);
+        ThrowIfDisposed();
+        ThrowIfWrongThread();
+        if (_sprite is null)
+        {
+            throw new InvalidOperationException("只有 SpriteVisual 可以承载 surface brush。");
+        }
+
+        _sprite.Brush = brush;
+    }
+
     /// <summary>直接设置缩放系数，不经过动画；会停止正在进行的缩放动画。</summary>
     public void SetScale(float scaleX, float scaleY)
     {

@@ -14,4 +14,7 @@
     <ProjectReference Include="..\LeonWinDock.Controls\LeonWinDock.Controls.csproj" />
     <ProjectReference Include="..\LeonWinDock.Themes\LeonWinDock.Themes.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="LeonWinDock.Shell.Tests" />
+  </ItemGroup>
 </Project>

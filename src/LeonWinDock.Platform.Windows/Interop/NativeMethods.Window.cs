@@ -57,6 +57,9 @@ internal static partial class NativeMethods
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool GetClientRect(nint hWnd, out NativeRect rect);
 
+    [DllImport(User32, SetLastError = true)]
+    internal static extern nint MonitorFromWindow(nint hWnd, uint flags);
+
     [DllImport(User32, EntryPoint = "DefWindowProcW")]
     internal static extern nint DefWindowProc(nint hWnd, uint message, nint wParam, nint lParam);
 
@@ -65,6 +68,25 @@ internal static partial class NativeMethods
 
     [DllImport(User32, EntryPoint = "SetWindowLongPtrW", SetLastError = true)]
     internal static extern nint SetWindowLongPtr(nint hWnd, int index, nint value);
+
+    [DllImport(User32, EntryPoint = "CallWindowProcW")]
+    internal static extern nint CallWindowProc(nint previousWndProc, nint hWnd, uint message, nint wParam, nint lParam);
+
+    [UnmanagedFunctionPointer(CallingConvention.Winapi)]
+    internal delegate nint HookProc(int nCode, nint wParam, nint lParam);
+
+    [DllImport(User32, SetLastError = true)]
+    internal static extern nint SetWindowsHookEx(int idHook, HookProc lpfn, nint hMod, uint threadId);
+
+    [DllImport(User32, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool UnhookWindowsHookEx(nint hook);
+
+    [DllImport(User32)]
+    internal static extern nint CallNextHookEx(nint hook, int nCode, nint wParam, nint lParam);
+
+    [DllImport(Kernel32)]
+    internal static extern uint GetCurrentThreadId();
 
     [DllImport(User32, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

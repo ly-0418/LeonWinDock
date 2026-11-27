@@ -10,10 +10,36 @@ internal static partial class NativeMethods
     /// <summary>DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 的伪句柄值。</summary>
     internal static readonly nint PerMonitorV2Context = new(-4);
 
+    /// <summary>DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE 的伪句柄值。</summary>
+    internal static readonly nint PerMonitorV1Context = new(-3);
+
+    /// <summary>DPI_AWARENESS_CONTEXT_SYSTEM_AWARE 的伪句柄值。</summary>
+    internal static readonly nint SystemAwareContext = new(-2);
+
+    /// <summary>DPI_AWARENESS_CONTEXT_UNAWARE 的伪句柄值。</summary>
+    internal static readonly nint UnawareContext = new(-1);
+
     /// <summary>设置进程的 DPI 感知上下文。进程 DPI 感知一旦确定（清单或已有窗口）即失败，调用方按失败处理即可。</summary>
     [LibraryImport(User32, EntryPoint = "SetProcessDpiAwarenessContext", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static partial bool SetProcessDpiAwarenessContext(nint dpiContext);
+
+    /// <summary>读取窗口的 DPI 感知上下文；窗口无效时返回 0。</summary>
+    [LibraryImport(User32, EntryPoint = "GetWindowDpiAwarenessContext")]
+    internal static partial nint GetWindowDpiAwarenessContext(nint window);
+
+    /// <summary>比较两个 DPI 感知上下文是否等价；用于区分同属“每显示器”的 V1/V2。</summary>
+    [LibraryImport(User32, EntryPoint = "AreDpiAwarenessContextsEqual")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static partial bool AreDpiAwarenessContextsEqual(nint context1, nint context2);
+
+    /// <summary>读取窗口当前 DPI；窗口无效时返回 0。</summary>
+    [LibraryImport(User32, EntryPoint = "GetDpiForWindow")]
+    internal static partial uint GetDpiForWindow(nint window);
+
+    /// <summary>读取系统 DPI。</summary>
+    [LibraryImport(User32, EntryPoint = "GetDpiForSystem")]
+    internal static partial uint GetDpiForSystem();
 
     /// <summary>读取当前线程的 DPI 感知上下文。</summary>
     [LibraryImport(User32, EntryPoint = "GetThreadDpiAwarenessContext")]
