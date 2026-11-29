@@ -306,6 +306,16 @@ internal sealed class DockIconPresenter : IDisposable
                 result.Asset.PixelWidth,
                 result.Asset.PixelHeight,
                 _displaySizeDip);
+            if (!newNode.IsReady)
+            {
+                _log?.Write(
+                    LogLevel.Warning,
+                    nameof(DockIconPresenter),
+                    "图标节点绘制完成但未 Ready，保留当前视觉。");
+                RestoreGlyphIfNoNode();
+                return;
+            }
+
             newNode.AttachTo(_deform);
             newNode.SetOpacity(1f);
 
@@ -355,10 +365,30 @@ internal sealed class DockIconPresenter : IDisposable
         catch (Exception exception)
         {
             _log?.Write(LogLevel.Warning, nameof(DockIconPresenter), $"创建图标节点失败：0x{exception.HResult:X8} {exception.Message}");
+            RestoreGlyphIfNoNode();
         }
         finally
         {
             newNode?.Dispose();
+        }
+    }
+
+    /// <summary>没有可用图标节点时恢复 glyph；已有旧节点则保持旧节点的真实图标，避免 glyph 覆盖。</summary>
+    private void RestoreGlyphIfNoNode()
+    {
+        if (_node is not null || _glyphVisible)
+        {
+            return;
+        }
+
+        try
+        {
+            _glyph.SetOpacity(1f);
+            _glyphVisible = true;
+        }
+        catch (Exception exception)
+        {
+            _log?.Write(LogLevel.Warning, nameof(DockIconPresenter), $"恢复 glyph 失败：{exception.Message}");
         }
     }
 

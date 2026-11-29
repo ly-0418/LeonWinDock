@@ -58,6 +58,56 @@ public sealed class CompositionIconNodeIntegrationTests
     }
 
     [DesktopFact]
+    public void RendererCreatesOneGraphicsDevicePerLiveNodeAndReleasesThem()
+    {
+        DesktopTestRunner.Run(() =>
+        {
+            using var host = NativeWindowHost.Create(new WindowOptions { Width = 480, Height = 200 });
+            using var composition = new CompositionHost();
+            var provider = new WindowsAppIconProvider();
+            var nodes = new List<CompositionIconNode>(4);
+            try
+            {
+                composition.Attach(host.Window.Handle);
+                composition.Resize(480f, 200f);
+                var renderer = composition.CreateIconRenderer();
+                var asset = LoadNotepadAsset(provider, 64);
+                for (var i = 0; i < 4; i++)
+                {
+                    var node = renderer.CreateIconNode(asset.EncodedImage, 64, 64, 48f);
+                    Assert.True(node.IsReady);
+                    node.AttachTo(composition.Root);
+                    nodes.Add(node);
+                }
+
+                Assert.Equal(4, composition.ActiveIconNodeCount);
+                Assert.Equal(4, GetNonPublicProperty<int>(renderer, "GraphicsDeviceCount"));
+
+                foreach (var node in nodes)
+                {
+                    node.Dispose();
+                }
+
+                nodes.Clear();
+                Assert.Equal(0, composition.ActiveIconNodeCount);
+                Assert.Equal(0, GetNonPublicProperty<int>(renderer, "GraphicsDeviceCount"));
+
+                composition.ReleaseIconRenderer();
+                composition.Detach();
+            }
+            finally
+            {
+                foreach (var node in nodes)
+                {
+                    node.Dispose();
+                }
+
+                provider.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            }
+        });
+    }
+
+    [DesktopFact]
     public void InvalidPngFailsTransactionallyWithoutAttachingNode()
     {
         DesktopTestRunner.Run(() =>
@@ -344,5 +394,16 @@ public sealed class CompositionIconNodeIntegrationTests
             System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
         Assert.NotNull(property);
         property!.SetValue(target, value);
+    }
+
+    private static T GetNonPublicProperty<T>(object target, string propertyName)
+    {
+        var property = target.GetType().GetProperty(
+            propertyName,
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        Assert.NotNull(property);
+        object? value = property!.GetValue(target);
+        Assert.NotNull(value);
+        return Assert.IsType<T>(value);
     }
 }

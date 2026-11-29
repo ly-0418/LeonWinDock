@@ -1,23 +1,31 @@
 using System.Runtime.InteropServices;
 using LeonWinDock.Platform.Windows.Apps;
+using Microsoft.Graphics.DirectX;
 using Microsoft.UI.Composition;
+using Microsoft.UI.Dispatching;
+using Windows.Foundation;
 
 namespace LeonWinDock.Platform.Windows.Composition;
 
 /// <summary>
-/// 单个图标的最小 Composition 节点。拥有 SpriteVisual、surface brush 与
-/// drawing surface；不把 Visual/brush 暴露给 Dock。
+/// 单个图标的最小 Composition 节点。拥有 SpriteVisual、surface brush、
+/// drawing surface 与自己的 CompositionGraphicsDevice；不把 Visual/brush 暴露给 Dock。
 /// 绘制会话用 <see cref="BeginDraw"/> / <see cref="EndDraw"/> 控制；绘制中 Dispose
 /// 只设置 pending，待 EndDraw 释放临时 context 后再释放节点资源。
 /// </summary>
 public sealed class CompositionIconNode : IDisposable
 {
+    private readonly Compositor _compositor;
     private readonly CompositionVisualNode _wrapper;
     private readonly SpriteVisual _sprite;
-    private readonly CompositionSurfaceBrush _brush;
-    private readonly CompositionDrawingSurface _surface;
     private readonly int _ownerThreadId;
-    private readonly Action? _onDisposed;
+    private readonly Action<CompositionGraphicsDevice>? _onDisposed;
+    private readonly Action<CompositionGraphicsDevice, CompositionGraphicsDevice>? _onGraphicsDeviceReplaced;
+    private readonly DispatcherQueue? _dispatcherQueue;
+    private readonly byte[] _encodedPng;
+    private CompositionSurfaceBrush _brush;
+    private CompositionDrawingSurface _surface;
+    private CompositionGraphicsDevice _graphicsDevice;
     private IntPtr _drawContext;
     private IntPtr _surfaceInterop;
     private float _displaySizeDip;
@@ -27,30 +35,41 @@ public sealed class CompositionIconNode : IDisposable
     private bool _disposed;
     private bool _isReady;
     private float _opacity;
+    private CompositionGraphicsDevice? _pendingGraphicsDevice;
 
     /// <summary>仅供集成测试：强制 EndDraw 返回指定失败 HRESULT，用于覆盖 pending Dispose 路径。</summary>
     internal int? EndDrawFailureHResultForTest { get; set; }
 
     internal CompositionIconNode(
+        Compositor compositor,
         CompositionVisualNode wrapper,
         SpriteVisual sprite,
         CompositionSurfaceBrush brush,
         CompositionDrawingSurface surface,
+        CompositionGraphicsDevice graphicsDevice,
+        byte[] encodedPng,
         int ownerThreadId,
         int pixelWidth,
         int pixelHeight,
         float displaySizeDip,
-        Action? onDisposed)
+        Action<CompositionGraphicsDevice>? onDisposed,
+        Action<CompositionGraphicsDevice, CompositionGraphicsDevice>? onGraphicsDeviceReplaced)
     {
+        _compositor = compositor;
         _wrapper = wrapper;
         _sprite = sprite;
         _brush = brush;
         _surface = surface;
+        _graphicsDevice = graphicsDevice;
+        _encodedPng = encodedPng;
         _ownerThreadId = ownerThreadId;
         _onDisposed = onDisposed;
+        _onGraphicsDeviceReplaced = onGraphicsDeviceReplaced;
+        _dispatcherQueue = DispatcherQueue.GetForCurrentThread();
         PixelWidth = pixelWidth;
         PixelHeight = pixelHeight;
         _displaySizeDip = displaySizeDip;
+        _graphicsDevice.RenderingDeviceReplaced += OnRenderingDeviceReplaced;
     }
 
     public int PixelWidth { get; }
@@ -249,6 +268,16 @@ public sealed class CompositionIconNode : IDisposable
         {
             _isReady = _drawSucceeded;
         }
+
+        if (hr >= 0 && !shouldDispose)
+        {
+            var pendingGraphicsDevice = _pendingGraphicsDevice;
+            _pendingGraphicsDevice = null;
+            if (pendingGraphicsDevice is not null)
+            {
+                ApplyRenderingDeviceReplacement(pendingGraphicsDevice);
+            }
+        }
     }
 
     private void ReleaseDrawInterop()
@@ -266,12 +295,130 @@ public sealed class CompositionIconNode : IDisposable
         }
     }
 
+    private void OnRenderingDeviceReplaced(
+        CompositionGraphicsDevice sender,
+        RenderingDeviceReplacedEventArgs args)
+    {
+        if (_disposed || !ReferenceEquals(sender, _graphicsDevice))
+        {
+            return;
+        }
+
+        var newDevice = args.GraphicsDevice;
+        if (newDevice is null || ReferenceEquals(newDevice, _graphicsDevice))
+        {
+            return;
+        }
+
+        void Apply()
+        {
+            if (!_disposed && ReferenceEquals(_graphicsDevice, sender))
+            {
+                ApplyRenderingDeviceReplacement(newDevice);
+            }
+        }
+
+        if (Environment.CurrentManagedThreadId == _ownerThreadId)
+        {
+            Apply();
+            return;
+        }
+
+        // RenderingDeviceReplaced 可能从合成线程触发；只把已经构造好的新设备投递回宿主线程。
+        // 若拿不到 DispatcherQueue，本节点无法安全重建 surface；保留 PNG 字节，交由 Dock 的
+        // renderer 重建路径恢复，而不是跨线程直接碰 Composition 对象。
+        _dispatcherQueue?.TryEnqueue(Apply);
+    }
+
+    private void ApplyRenderingDeviceReplacement(CompositionGraphicsDevice newDevice)
+    {
+        if (_disposed || _disposePending)
+        {
+            return;
+        }
+
+        if (_drawSessionActive)
+        {
+            _pendingGraphicsDevice = newDevice;
+            return;
+        }
+
+        CompositionDrawingSurface? newSurface = null;
+        CompositionSurfaceBrush? newBrush = null;
+        WicDecodedImage? decoded = null;
+        try
+        {
+            newSurface = newDevice.CreateDrawingSurface(
+                new Size(PixelWidth, PixelHeight),
+                DirectXPixelFormat.B8G8R8A8UIntNormalized,
+                DirectXAlphaMode.Premultiplied);
+            newBrush = _compositor.CreateSurfaceBrush(newSurface);
+            newBrush.Stretch = CompositionStretch.Fill;
+
+            var oldDevice = _graphicsDevice;
+            var oldSurface = _surface;
+            var oldBrush = _brush;
+
+            _sprite.Brush = newBrush;
+            _graphicsDevice = newDevice;
+            _surface = newSurface;
+            _brush = newBrush;
+            newSurface = null;
+            newBrush = null;
+
+            oldDevice.RenderingDeviceReplaced -= OnRenderingDeviceReplaced;
+            try
+            {
+                oldBrush.Dispose();
+                oldSurface.Dispose();
+            }
+            finally
+            {
+                oldDevice.Dispose();
+                _onGraphicsDeviceReplaced?.Invoke(oldDevice, newDevice);
+            }
+
+            _graphicsDevice.RenderingDeviceReplaced += OnRenderingDeviceReplaced;
+            decoded = WicInterop.DecodePng(_encodedPng);
+            BeginDraw();
+            try
+            {
+                Draw(decoded, PixelWidth, PixelHeight);
+            }
+            finally
+            {
+                EndDraw();
+            }
+        }
+        catch (Exception exception)
+        {
+            _isReady = false;
+            System.Diagnostics.Debug.WriteLine(
+                $"Composition 图标设备替换后重绘失败：0x{exception.HResult:X8} {exception.Message}");
+        }
+        finally
+        {
+            decoded?.Dispose();
+            newSurface?.Dispose();
+            newBrush?.Dispose();
+        }
+    }
+
     private void DisposeCore()
     {
         _disposed = true;
         _isReady = false;
 
-        // 先断开 visual 对 brush 的引用，再释放 visual；surface 最后释放。
+        // 先断开 visual 对 brush 的引用，再释放 visual；surface、device 最后释放。
+        try
+        {
+            _graphicsDevice.RenderingDeviceReplaced -= OnRenderingDeviceReplaced;
+        }
+        catch (ObjectDisposedException)
+        {
+            // 设备已先被替换或释放。
+        }
+
         try
         {
             _sprite.Brush = null;
@@ -284,7 +431,8 @@ public sealed class CompositionIconNode : IDisposable
         _wrapper.Dispose();
         _brush.Dispose();
         _surface.Dispose();
-        _onDisposed?.Invoke();
+        _graphicsDevice.Dispose();
+        _onDisposed?.Invoke(_graphicsDevice);
     }
 
     private void ThrowIfDisposed()

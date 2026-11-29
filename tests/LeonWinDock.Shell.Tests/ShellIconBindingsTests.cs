@@ -19,5 +19,9 @@ public sealed class ShellIconBindingsTests
             Assert.False(string.IsNullOrWhiteSpace(binding.LaunchTarget));
             Assert.Null(binding.Icon.Reference);
         });
+
+        Assert.Contains(
+            bindings,
+            binding => binding.LaunchTarget == @"%LOCALAPPDATA%\Microsoft\WindowsApps\mspaint.exe");
     }
 }

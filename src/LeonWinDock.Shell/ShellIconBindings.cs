@@ -20,7 +20,7 @@ internal static class ShellIconBindings
             new DockIconBinding(
                 AppItemKind.Win32Application,
                 new AppIconDescriptor(),
-                @"%SystemRoot%\System32\mspaint.exe"),
+                @"%LOCALAPPDATA%\Microsoft\WindowsApps\mspaint.exe"),
             new DockIconBinding(
                 AppItemKind.Win32Application,
                 new AppIconDescriptor(),

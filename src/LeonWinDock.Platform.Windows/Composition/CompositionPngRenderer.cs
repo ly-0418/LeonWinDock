@@ -20,7 +20,8 @@ public sealed class CompositionPngRenderer : IDisposable
     private IntPtr _d3dDevice;
     private IntPtr _dxgiDevice;
     private IntPtr _d2dDevice;
-    private readonly CompositionGraphicsDevice _graphicsDevice;
+    private IntPtr _compositorInterop;
+    private readonly List<CompositionGraphicsDevice> _graphicsDevices = [];
     private bool _disposed;
     private bool _isDeviceLost;
     private int _generation;
@@ -44,7 +45,6 @@ public sealed class CompositionPngRenderer : IDisposable
         var dxgiDevice = IntPtr.Zero;
         var d2dDevice = IntPtr.Zero;
         IntPtr compositorInterop = IntPtr.Zero;
-        IntPtr graphicsDeviceAbi = IntPtr.Zero;
         try
         {
             var flags = D3D11CreateDeviceFlags.BgraSupport;
@@ -78,20 +78,14 @@ public sealed class CompositionPngRenderer : IDisposable
             Marshal.Release(compositorUnknown);
             CheckHr(hr, "QueryInterface ICompositorInterop");
 
-            var createGraphicsDevice = RawCom.GetMethod<CompositionDelegates.CreateGraphicsDeviceDelegate>(
-                compositorInterop,
-                3);
-            hr = createGraphicsDevice(compositorInterop, d2dDevice, out graphicsDeviceAbi);
-            CheckHr(hr, "ICompositorInterop.CreateGraphicsDevice");
-
-            _graphicsDevice = MarshalInspectable<CompositionGraphicsDevice>.FromAbi(graphicsDeviceAbi);
             _d3dDevice = d3dDevice;
             _dxgiDevice = dxgiDevice;
             _d2dDevice = d2dDevice;
+            _compositorInterop = compositorInterop;
+            compositorInterop = IntPtr.Zero;
         }
         catch
         {
-            RawCom.Release(ref graphicsDeviceAbi);
             RawCom.Release(ref compositorInterop);
             RawCom.Release(ref d2dDevice);
             RawCom.Release(ref dxgiDevice);
@@ -100,7 +94,6 @@ public sealed class CompositionPngRenderer : IDisposable
         }
         finally
         {
-            RawCom.Release(ref graphicsDeviceAbi);
             RawCom.Release(ref compositorInterop);
         }
     }
@@ -110,6 +103,9 @@ public sealed class CompositionPngRenderer : IDisposable
     public int Generation => _generation;
 
     public int ActiveIconNodeCount => _activeIconNodeCount;
+
+    /// <summary>仅供集成测试：当前存活节点持有的 GraphicsDevice 数量。</summary>
+    internal int GraphicsDeviceCount => _graphicsDevices.Count;
 
     public event EventHandler<CompositionDeviceLostEventArgs>? DeviceLost;
 
@@ -141,6 +137,7 @@ public sealed class CompositionPngRenderer : IDisposable
         }
 
         WicDecodedImage? decoded = null;
+        CompositionGraphicsDevice? graphicsDevice = null;
         CompositionDrawingSurface? surface = null;
         CompositionSurfaceBrush? brush = null;
         SpriteVisual? sprite = null;
@@ -159,7 +156,10 @@ public sealed class CompositionPngRenderer : IDisposable
                     "CreateIconNode");
             }
 
-            surface = _graphicsDevice.CreateDrawingSurface(
+            // 每个 surface 使用独立的 CompositionGraphicsDevice，但共享同一个 ID2D1Device。
+            // 同 device 多 surface 在 WASDK 2.7.0 + Microsoft.UI.Composition 下只有首个呈现。
+            graphicsDevice = CreateGraphicsDevice();
+            surface = graphicsDevice.CreateDrawingSurface(
                 new Size(pixelWidth, pixelHeight),
                 DirectXPixelFormat.B8G8R8A8UIntNormalized,
                 DirectXAlphaMode.Premultiplied);
@@ -171,19 +171,24 @@ public sealed class CompositionPngRenderer : IDisposable
             wrapper.SetBounds(0f, 0f, displaySizeDip, displaySizeDip);
 
             node = new CompositionIconNode(
+                _compositor,
                 wrapper,
                 sprite,
                 brush,
                 surface,
+                graphicsDevice,
+                encodedPng.ToArray(),
                 _ownerThreadId,
                 pixelWidth,
                 pixelHeight,
                 displaySizeDip,
-                OnNodeDisposed);
+                OnNodeDisposed,
+                OnGraphicsDeviceReplaced);
             wrapper = null; // ownership moved to node
             sprite = null;
             brush = null;
             surface = null;
+            graphicsDevice = null;
 
             node.BeginDraw();
             try
@@ -227,6 +232,39 @@ public sealed class CompositionPngRenderer : IDisposable
                     sprite?.Dispose();
                 }
             }
+
+            if (graphicsDevice is not null)
+            {
+                _graphicsDevices.Remove(graphicsDevice);
+                graphicsDevice.Dispose();
+            }
+        }
+    }
+
+    /// <summary>用构造时保留的同一个 ID2D1Device 创建一个新的 CompositionGraphicsDevice。</summary>
+    private CompositionGraphicsDevice CreateGraphicsDevice()
+    {
+        if (_compositorInterop == IntPtr.Zero)
+        {
+            throw new InvalidOperationException("ICompositorInterop 已被释放，无法创建 GraphicsDevice。");
+        }
+
+        IntPtr graphicsDeviceAbi = IntPtr.Zero;
+        try
+        {
+            var createGraphicsDevice = RawCom.GetMethod<CompositionDelegates.CreateGraphicsDeviceDelegate>(
+                _compositorInterop,
+                3);
+            var hr = createGraphicsDevice(_compositorInterop, _d2dDevice, out graphicsDeviceAbi);
+            CheckHr(hr, "ICompositorInterop.CreateGraphicsDevice (per-surface)");
+
+            var graphicsDevice = MarshalInspectable<CompositionGraphicsDevice>.FromAbi(graphicsDeviceAbi);
+            _graphicsDevices.Add(graphicsDevice);
+            return graphicsDevice;
+        }
+        finally
+        {
+            RawCom.Release(ref graphicsDeviceAbi);
         }
     }
 
@@ -239,13 +277,20 @@ public sealed class CompositionPngRenderer : IDisposable
         }
 
         ThrowIfWrongThread();
-        try
+        foreach (var graphicsDevice in _graphicsDevices.ToArray())
         {
-            _graphicsDevice.Trim();
-        }
-        catch (ObjectDisposedException)
-        {
-            _isDeviceLost = true;
+            try
+            {
+                graphicsDevice.Trim();
+            }
+            catch (ObjectDisposedException)
+            {
+                _isDeviceLost = true;
+            }
+            catch (Exception exception) when (CompositionDeviceLostException.IsDeviceLostHResult(exception.HResult))
+            {
+                _isDeviceLost = true;
+            }
         }
     }
 
@@ -273,34 +318,55 @@ public sealed class CompositionPngRenderer : IDisposable
 
         if (!_isDeviceLost)
         {
-            try
+            foreach (var graphicsDevice in _graphicsDevices.ToArray())
             {
-                _graphicsDevice.Trim();
-            }
-            catch (ObjectDisposedException)
-            {
-                _isDeviceLost = true;
-            }
-            catch (Exception exception) when (CompositionDeviceLostException.IsDeviceLostHResult(exception.HResult))
-            {
-                _isDeviceLost = true;
+                try
+                {
+                    graphicsDevice.Trim();
+                }
+                catch (ObjectDisposedException)
+                {
+                    _isDeviceLost = true;
+                }
+                catch (Exception exception) when (CompositionDeviceLostException.IsDeviceLostHResult(exception.HResult))
+                {
+                    _isDeviceLost = true;
+                }
             }
         }
 
-        _graphicsDevice.Dispose();
+        foreach (var graphicsDevice in _graphicsDevices)
+        {
+            graphicsDevice.Dispose();
+        }
+
+        _graphicsDevices.Clear();
+        RawCom.Release(ref _compositorInterop);
         RawCom.Release(ref _d2dDevice);
         RawCom.Release(ref _dxgiDevice);
         RawCom.Release(ref _d3dDevice);
     }
 
-    private void OnNodeDisposed()
+    private void OnNodeDisposed(CompositionGraphicsDevice graphicsDevice)
     {
         if (_activeIconNodeCount > 0)
         {
             _activeIconNodeCount--;
         }
 
+        _graphicsDevices.Remove(graphicsDevice);
         _onNodeDisposed?.Invoke();
+    }
+
+    private void OnGraphicsDeviceReplaced(
+        CompositionGraphicsDevice oldDevice,
+        CompositionGraphicsDevice newDevice)
+    {
+        _graphicsDevices.Remove(oldDevice);
+        if (!_graphicsDevices.Contains(newDevice))
+        {
+            _graphicsDevices.Add(newDevice);
+        }
     }
 
     private void MarkDeviceLost(CompositionDeviceLostException exception)
