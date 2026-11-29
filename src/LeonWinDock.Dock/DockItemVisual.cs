@@ -43,6 +43,8 @@ internal sealed class DockItemVisual : IDisposable
 
     internal bool IsGlyphVisible => _presenter?.IsGlyphVisible ?? true;
 
+    internal bool IsPlateVisible => _presenter?.IsPlateVisible ?? true;
+
     internal bool IsIconPending => _presenter?.IsPending ?? false;
 
     internal int IconPixelWidth => _presenter?.PixelWidth ?? 0;

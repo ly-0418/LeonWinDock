@@ -45,6 +45,8 @@ internal sealed class DockVisualTree : IDisposable
 
     internal bool IsGlyphVisibleForTest(int index) => ItemAt(index).IsGlyphVisible;
 
+    internal bool IsPlateVisibleForTest(int index) => ItemAt(index).IsPlateVisible;
+
     internal int IconPixelWidthForTest(int index) => ItemAt(index).IconPixelWidth;
 
     internal int TargetPixelSizeForTest(int index) => ItemAt(index).TargetPixelSize;
@@ -341,6 +343,7 @@ internal sealed class DockVisualTree : IDisposable
                 dpiScale,
                 hoverScale,
                 deform,
+                plate,
                 glyph,
                 log);
         }

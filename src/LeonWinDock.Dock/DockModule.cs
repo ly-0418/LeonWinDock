@@ -288,6 +288,9 @@ public sealed class DockModule : IModule, IDisposable
     internal bool IsGlyphVisibleForTest(int index)
         => _visuals?.IsGlyphVisibleForTest(index) ?? true;
 
+    internal bool IsPlateVisibleForTest(int index)
+        => _visuals?.IsPlateVisibleForTest(index) ?? true;
+
     internal int IconPixelWidthForTest(int index)
         => _visuals?.IconPixelWidthForTest(index) ?? 0;
 

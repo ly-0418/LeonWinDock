@@ -35,8 +35,42 @@ public sealed class DockIconPresenterIntegrationTests
                 dock.Show();
                 Assert.True(dock.IsIconReadyForTest(0));
                 Assert.False(dock.IsGlyphVisibleForTest(0));
+                Assert.False(dock.IsPlateVisibleForTest(0));
                 Assert.Equal(bucket, dock.IconPixelWidthForTest(0));
                 Assert.Equal(bucket, dock.TargetPixelSizeForTest(0));
+            }
+            finally
+            {
+                dock.StopAsync(CancellationToken.None).GetAwaiter().GetResult();
+            }
+        });
+    }
+
+    [DesktopFact]
+    public void PlaceholderWithoutBindingKeepsPlateVisible()
+    {
+        DesktopTestRunner.Run(() =>
+        {
+            var scale = DisplayMetrics.GetPrimary().Scale;
+            var bucket = DockIconTarget.Resolve(48f, 1.3f, scale);
+            var asset = LoadAsset(bucket);
+            var options = new DockOptions
+            {
+                WindowTitle = "LeonWinDock 占位 plate 测试（自动关闭）",
+                TopMost = false,
+                Items = DockItemCatalog.CreatePlaceholders(2),
+            };
+            var provider = new ImmediateIconProvider(new AppIconResult { Asset = asset });
+            using var dock = new DockModule(options, null, provider, [BindingForNotepad()]);
+            try
+            {
+                dock.StartAsync(CancellationToken.None).GetAwaiter().GetResult();
+                dock.Show();
+                Assert.True(dock.IsIconReadyForTest(0));
+                Assert.False(dock.IsPlateVisibleForTest(0));
+                Assert.False(dock.IsIconReadyForTest(1));
+                Assert.True(dock.IsGlyphVisibleForTest(1));
+                Assert.True(dock.IsPlateVisibleForTest(1));
             }
             finally
             {
@@ -71,6 +105,7 @@ public sealed class DockIconPresenterIntegrationTests
                 dock.Show();
                 Assert.False(dock.IsIconReadyForTest(0));
                 Assert.True(dock.IsGlyphVisibleForTest(0));
+                Assert.True(dock.IsPlateVisibleForTest(0));
             }
             finally
             {
@@ -100,6 +135,7 @@ public sealed class DockIconPresenterIntegrationTests
             var deform = composition.CreateContainerVisual();
             deform.SetBounds(0f, 0f, 48f, 48f);
             composition.Root.AddChild(deform);
+            var plate = AddPlate(composition, deform);
             var glyph = composition.CreateRoundedRectangle(18f, 18f, 9f, new RgbaColor(255, 255, 255, 255));
             glyph.SetBounds(15f, 15f, 18f, 18f);
             deform.AddChild(glyph);
@@ -122,18 +158,22 @@ public sealed class DockIconPresenterIntegrationTests
                 scale,
                 1.3f,
                 deform,
+                plate,
                 glyph,
                 null);
             try
             {
+                Assert.True(presenter.IsPlateVisible);
                 presenter.Start();
                 Assert.True(presenter.HasNode);
                 Assert.False(presenter.IsGlyphVisible);
+                Assert.False(presenter.IsPlateVisible);
                 Assert.Equal(initialBucket, presenter.PixelWidth);
 
                 presenter.UpdateDpi(nextScale, 48f, 2);
                 Assert.True(presenter.HasNode);
                 Assert.False(presenter.IsGlyphVisible);
+                Assert.False(presenter.IsPlateVisible);
                 Assert.Equal(nextBucket, presenter.PixelWidth);
             }
             finally
@@ -162,6 +202,7 @@ public sealed class DockIconPresenterIntegrationTests
             var deform = composition.CreateContainerVisual();
             deform.SetBounds(0f, 0f, 48f, 48f);
             composition.Root.AddChild(deform);
+            var plate = AddPlate(composition, deform);
             var glyph = composition.CreateRoundedRectangle(18f, 18f, 9f, new RgbaColor(255, 255, 255, 255));
             glyph.SetBounds(15f, 15f, 18f, 18f);
             deform.AddChild(glyph);
@@ -185,6 +226,7 @@ public sealed class DockIconPresenterIntegrationTests
                 scale,
                 1.3f,
                 deform,
+                plate,
                 glyph,
                 null);
             presenter.Start();
@@ -241,6 +283,7 @@ public sealed class DockIconPresenterIntegrationTests
                         $"DPI {dpi} 源像素 {dock.IconPixelWidthForTest(0)} 小于可见 hover 峰值，出现向上超采样。");
                     Assert.Equal(scale, dock.GetDiagnostics().Scale, 3);
                     Assert.False(dock.IsGlyphVisibleForTest(0));
+                    Assert.False(dock.IsPlateVisibleForTest(0));
                 }
             }
             finally
@@ -274,10 +317,12 @@ public sealed class DockIconPresenterIntegrationTests
 
                 dock.ForceIconDeviceLostForTest(unchecked((int)0x887A0005));
                 Assert.True(PumpUntil(() => dock.IsGlyphVisibleForTest(0), 5_000));
+                Assert.True(dock.IsPlateVisibleForTest(0));
                 Assert.True(PumpUntil(() => !dock.IconRendererIsLostForTest, 10_000));
                 Assert.False(dock.IconRecoveryFailedForTest);
                 Assert.True(PumpUntil(() => dock.IconPixelWidthForTest(0) == bucket, 15_000));
                 Assert.False(dock.IsGlyphVisibleForTest(0));
+                Assert.False(dock.IsPlateVisibleForTest(0));
             }
             finally
             {
@@ -312,6 +357,7 @@ public sealed class DockIconPresenterIntegrationTests
                 Assert.True(PumpUntil(() => dock.IconRecoveryFailedForTest, 10_000));
                 Assert.Equal(1, dock.IconRecoveryAttemptsForTest);
                 Assert.True(dock.IsGlyphVisibleForTest(0));
+                Assert.True(dock.IsPlateVisibleForTest(0));
                 Assert.Equal(0, dock.IconPixelWidthForTest(0));
                 Pump(600);
                 Assert.Equal(1, dock.IconRecoveryAttemptsForTest);
@@ -362,6 +408,10 @@ public sealed class DockIconPresenterIntegrationTests
                     $"20 个图标未全部就绪：{dock.GetDiagnostics().ReadyIconCount}/20。");
                 Assert.Equal(0, dock.GetDiagnostics().PendingIconCount);
                 Assert.Equal(20, dock.GetDiagnostics().IconNodeCount);
+                for (var index = 0; index < 20; index++)
+                {
+                    Assert.False(dock.IsPlateVisibleForTest(index), $"item{index} plate 应已隐藏。");
+                }
             }
             finally
             {
@@ -388,6 +438,7 @@ public sealed class DockIconPresenterIntegrationTests
             var deform = composition.CreateContainerVisual();
             deform.SetBounds(0f, 0f, 48f, 48f);
             composition.Root.AddChild(deform);
+            var plate = AddPlate(composition, deform);
             var glyph = composition.CreateRoundedRectangle(18f, 18f, 9f, new RgbaColor(255, 255, 255, 255));
             glyph.SetBounds(15f, 15f, 18f, 18f);
             deform.AddChild(glyph);
@@ -411,6 +462,7 @@ public sealed class DockIconPresenterIntegrationTests
                 scale,
                 1.3f,
                 deform,
+                plate,
                 glyph,
                 null);
             try
@@ -418,6 +470,7 @@ public sealed class DockIconPresenterIntegrationTests
                 presenter.Start();
                 Assert.False(presenter.HasNode);
                 Assert.True(presenter.IsGlyphVisible);
+                Assert.True(presenter.IsPlateVisible);
 
                 provider.Complete(new AppIconResult { Asset = asset });
                 Assert.True(SpinWait.SpinUntil(() => !queue.IsEmpty, TimeSpan.FromSeconds(3)));
@@ -428,6 +481,7 @@ public sealed class DockIconPresenterIntegrationTests
 
                 Assert.True(presenter.HasNode);
                 Assert.False(presenter.IsGlyphVisible);
+                Assert.False(presenter.IsPlateVisible);
             }
             finally
             {
@@ -470,6 +524,21 @@ public sealed class DockIconPresenterIntegrationTests
             AppItemKind.Win32Application,
             new AppIconDescriptor(),
             @"%SystemRoot%\System32\notepad.exe");
+
+    private static CompositionVisualNode AddPlate(
+        CompositionHost composition,
+        CompositionVisualNode deform,
+        float size = 48f)
+    {
+        var plate = composition.CreateRoundedRectangle(
+            size,
+            size,
+            size * 0.28f,
+            new RgbaColor(255, 95, 86, 255));
+        plate.SetBounds(0f, 0f, size, size);
+        deform.AddChild(plate);
+        return plate;
+    }
 
     private static readonly int[] DpiLevels = [96, 120, 144, 192];
 

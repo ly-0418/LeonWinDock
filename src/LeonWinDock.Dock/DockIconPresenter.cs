@@ -5,7 +5,7 @@ using LeonWinDock.Platform.Windows.Composition;
 namespace LeonWinDock.Dock;
 
 /// <summary>
-/// 单个 Dock 项目的图标 presenter。负责目标桶、请求代次、glyph 切换、
+/// 单个 Dock 项目的图标 presenter。负责目标桶、请求代次、glyph/plate 切换、
 /// 旧节点保留到新节点 Ready、迟到结果丢弃和节点释放。只在 Dock owner thread 操作。
 /// </summary>
 internal sealed class DockIconPresenter : IDisposable
@@ -14,6 +14,7 @@ internal sealed class DockIconPresenter : IDisposable
     private readonly IAppIconProvider? _provider;
     private readonly Func<Action, bool> _scheduleOwnerThread;
     private readonly CompositionVisualNode _deform;
+    private readonly CompositionVisualNode _plate;
     private readonly CompositionVisualNode _glyph;
     private readonly DockIconBinding _binding;
     private readonly int _ownerThreadId;
@@ -30,6 +31,7 @@ internal sealed class DockIconPresenter : IDisposable
     private int _dpiGeneration;
     private int _renderGeneration;
     private bool _glyphVisible = true;
+    private bool _plateVisible = true;
     private bool _isPending;
     private bool _disposed;
 
@@ -46,6 +48,7 @@ internal sealed class DockIconPresenter : IDisposable
         float dpiScale,
         float hoverScale,
         CompositionVisualNode deform,
+        CompositionVisualNode plate,
         CompositionVisualNode glyph,
         ILogSink? log)
     {
@@ -62,6 +65,7 @@ internal sealed class DockIconPresenter : IDisposable
         _dpiScale = dpiScale;
         _hoverScale = hoverScale;
         _deform = deform;
+        _plate = plate;
         _glyph = glyph;
         _log = log;
     }
@@ -69,6 +73,8 @@ internal sealed class DockIconPresenter : IDisposable
     internal bool HasNode => _node is not null;
 
     internal bool IsGlyphVisible => _glyphVisible;
+
+    internal bool IsPlateVisible => _plateVisible;
 
     internal bool IsPending => _isPending;
 
@@ -169,6 +175,8 @@ internal sealed class DockIconPresenter : IDisposable
                 _log?.Write(LogLevel.Warning, nameof(DockIconPresenter), $"设备丢失恢复时显示 glyph 失败：{exception.Message}");
             }
         }
+
+        SetPlateVisible(true);
     }
 
     /// <summary>切换到重建后的 renderer，并重新请求当前桶的图标。</summary>
@@ -290,11 +298,13 @@ internal sealed class DockIconPresenter : IDisposable
                 LogLevel.Warning,
                 nameof(DockIconPresenter),
                 $"图标加载失败：{result.Failure?.Kind.ToString() ?? "Unknown"}，保留当前视觉。");
+            RestoreGlyphIfNoNode();
             return;
         }
 
         if (_renderer is null)
         {
+            RestoreGlyphIfNoNode();
             return;
         }
 
@@ -329,6 +339,8 @@ internal sealed class DockIconPresenter : IDisposable
                 _glyphVisible = false;
             }
 
+            SetPlateVisible(false);
+
             try
             {
                 oldNode?.Dispose();
@@ -361,6 +373,8 @@ internal sealed class DockIconPresenter : IDisposable
             {
                 _log?.Write(LogLevel.Warning, nameof(DockIconPresenter), $"恢复 glyph 失败：{glyphException.Message}");
             }
+
+            SetPlateVisible(true);
         }
         catch (Exception exception)
         {
@@ -376,7 +390,13 @@ internal sealed class DockIconPresenter : IDisposable
     /// <summary>没有可用图标节点时恢复 glyph；已有旧节点则保持旧节点的真实图标，避免 glyph 覆盖。</summary>
     private void RestoreGlyphIfNoNode()
     {
-        if (_node is not null || _glyphVisible)
+        if (_node is not null)
+        {
+            return;
+        }
+
+        SetPlateVisible(true);
+        if (_glyphVisible)
         {
             return;
         }
@@ -389,6 +409,25 @@ internal sealed class DockIconPresenter : IDisposable
         catch (Exception exception)
         {
             _log?.Write(LogLevel.Warning, nameof(DockIconPresenter), $"恢复 glyph 失败：{exception.Message}");
+        }
+    }
+
+    /// <summary>真实图标覆盖后隐藏 plate；失败或设备丢失时恢复 plate，避免 glyph 悬空。</summary>
+    private void SetPlateVisible(bool visible)
+    {
+        if (_plateVisible == visible)
+        {
+            return;
+        }
+
+        try
+        {
+            _plate.SetOpacity(visible ? 1f : 0f);
+            _plateVisible = visible;
+        }
+        catch (Exception exception)
+        {
+            _log?.Write(LogLevel.Warning, nameof(DockIconPresenter), $"{(visible ? "显示" : "隐藏")} plate 失败：{exception.Message}");
         }
     }
 
