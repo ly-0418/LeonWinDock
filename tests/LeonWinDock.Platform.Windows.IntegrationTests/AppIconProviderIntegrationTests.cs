@@ -25,6 +25,30 @@ public sealed class AppIconProviderIntegrationTests
     }
 
     [DesktopFact]
+    public void NotepadPackageLogoUsesIconReferenceWithoutChangingExecutableLaunchTarget()
+    {
+        DesktopTestRunner.Run(() => RunProviderTest(provider =>
+        {
+            var result = provider.GetIconAsync(new AppIconRequest
+            {
+                ItemKind = AppItemKind.PackagedApplication,
+                Icon = new AppIconDescriptor
+                {
+                    Kind = AppIconSourceKind.PackagedApplication,
+                    Reference = "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App",
+                },
+                LaunchTarget = @"%SystemRoot%\System32\notepad.exe",
+                TargetPixelSize = 64,
+            }).GetAwaiter().GetResult();
+
+            Assert.True(result.IsSuccess, Describe(result));
+            Assert.Equal(64, result.Asset!.PixelWidth);
+            Assert.Equal(64, result.Asset.PixelHeight);
+            AssertPngSignature(result.Asset.EncodedImage.Span);
+        }));
+    }
+
+    [DesktopFact]
     public void StockFolderIconProducesPng()
     {
         DesktopTestRunner.Run(() => RunProviderTest(provider =>

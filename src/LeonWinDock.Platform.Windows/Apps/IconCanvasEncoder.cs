@@ -5,11 +5,12 @@ using LeonWinDock.Core.Apps;
 namespace LeonWinDock.Platform.Windows.Apps;
 
 /// <summary>
-/// 把 WIC 的预乘 BGRA 图像缩放并居中到透明正方形画布，再编码为 PNG。
-/// 只做等比缩放，不做非等比拉伸。
+/// 把 WIC 的预乘 BGRA 图像去除透明边距、按内容最长边缩放到画布的 80% 并居中，
+/// 再编码为透明正方形 PNG。只做等比缩放，不做非等比拉伸。
 /// </summary>
 internal static class IconCanvasEncoder
 {
+    private const double ContentCanvasRatio = 0.80;
     public static byte[] CreatePng(WicImageData source, int targetPixelSize)
     {
         ArgumentNullException.ThrowIfNull(source);
@@ -18,23 +19,25 @@ internal static class IconCanvasEncoder
             throw new IconSourceException(AppIconFailureKind.InvalidRequest, "目标图标边长超出 v1 范围。");
         }
 
+        var content = FindContentBounds(source) ?? new ContentBounds(0, 0, source.Width, source.Height);
+        var contentMaxEdge = Math.Max(1, (int)Math.Round(targetPixelSize * ContentCanvasRatio));
         var scale = Math.Min(
-            (double)targetPixelSize / source.Width,
-            (double)targetPixelSize / source.Height);
-        var fitWidth = Math.Max(1, (int)Math.Round(source.Width * scale));
-        var fitHeight = Math.Max(1, (int)Math.Round(source.Height * scale));
+            (double)contentMaxEdge / content.Width,
+            (double)contentMaxEdge / content.Height);
+        var fitWidth = Math.Max(1, (int)Math.Round(content.Width * scale));
+        var fitHeight = Math.Max(1, (int)Math.Round(content.Height * scale));
         var offsetX = (targetPixelSize - fitWidth) / 2;
         var offsetY = (targetPixelSize - fitHeight) / 2;
         var rgba = new byte[targetPixelSize * targetPixelSize * 4];
 
-        var scaleX = (double)fitWidth / source.Width;
-        var scaleY = (double)fitHeight / source.Height;
+        var scaleX = (double)fitWidth / content.Width;
+        var scaleY = (double)fitHeight / content.Height;
         for (var y = 0; y < fitHeight; y++)
         {
-            var sourceY = ((y + 0.5) / scaleY) - 0.5;
+            var sourceY = content.Y + ((y + 0.5) / scaleY) - 0.5;
             for (var x = 0; x < fitWidth; x++)
             {
-                var sourceX = ((x + 0.5) / scaleX) - 0.5;
+                var sourceX = content.X + ((x + 0.5) / scaleX) - 0.5;
                 var pixel = SampleBilinear(source, sourceX, sourceY);
                 var destination = ((offsetY + y) * targetPixelSize + offsetX + x) * 4;
                 rgba[destination] = Unpremultiply(pixel.R, pixel.A);
@@ -46,6 +49,35 @@ internal static class IconCanvasEncoder
 
         return PngWriter.Encode(targetPixelSize, targetPixelSize, rgba);
     }
+
+    private static ContentBounds? FindContentBounds(WicImageData image)
+    {
+        var minX = image.Width;
+        var minY = image.Height;
+        var maxX = -1;
+        var maxY = -1;
+        for (var y = 0; y < image.Height; y++)
+        {
+            for (var x = 0; x < image.Width; x++)
+            {
+                if (image.Bgra[(y * image.Width + x) * 4 + 3] == 0)
+                {
+                    continue;
+                }
+
+                minX = Math.Min(minX, x);
+                minY = Math.Min(minY, y);
+                maxX = Math.Max(maxX, x);
+                maxY = Math.Max(maxY, y);
+            }
+        }
+
+        return maxX < 0
+            ? null
+            : new ContentBounds(minX, minY, maxX - minX + 1, maxY - minY + 1);
+    }
+
+    private readonly record struct ContentBounds(int X, int Y, int Width, int Height);
 
     private static BgraPixel SampleBilinear(WicImageData image, double x, double y)
     {
@@ -65,9 +97,9 @@ internal static class IconCanvasEncoder
     {
         var index = (y * image.Width + x) * 4;
         return new BgraPixel(
-            image.Bgra[index + 2],
-            image.Bgra[index + 1],
             image.Bgra[index],
+            image.Bgra[index + 1],
+            image.Bgra[index + 2],
             image.Bgra[index + 3]);
     }
 

@@ -23,10 +23,14 @@ internal static class ShellIconBindings
     {
         return
         [
-            CreateItem(@"%SystemRoot%\System32\notepad.exe"),
-            CreateItem(@"%LOCALAPPDATA%\Microsoft\WindowsApps\mspaint.exe"),
-            CreateItem(@"%SystemRoot%\explorer.exe"),
-            CreateItem(@"%SystemRoot%\System32\cmd.exe"),
+            CreatePackageItem(
+                @"%SystemRoot%\System32\notepad.exe",
+                "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"),
+            CreatePackageItem(
+                @"%LOCALAPPDATA%\Microsoft\WindowsApps\mspaint.exe",
+                "Microsoft.Paint_8wekyb3d8bbwe!App"),
+            CreateWin32Item(@"%SystemRoot%\explorer.exe"),
+            CreateWin32Item(@"%SystemRoot%\System32\cmd.exe"),
         ];
     }
 
@@ -35,12 +39,25 @@ internal static class ShellIconBindings
         int index)
         => index >= 0 && index < prototypes.Count ? prototypes[index].Launch : null;
 
-    private static ShellIconPrototypeItem CreateItem(string target) =>
+    private static ShellIconPrototypeItem CreateWin32Item(string target) =>
+        CreateItem(target, AppItemKind.Win32Application, new AppIconDescriptor());
+
+    private static ShellIconPrototypeItem CreatePackageItem(string target, string aumid) =>
+        CreateItem(
+            target,
+            AppItemKind.PackagedApplication,
+            new AppIconDescriptor
+            {
+                Kind = AppIconSourceKind.PackagedApplication,
+                Reference = aumid,
+            });
+
+    private static ShellIconPrototypeItem CreateItem(
+        string target,
+        AppItemKind itemKind,
+        AppIconDescriptor icon) =>
         new(
-            new DockIconBinding(
-                AppItemKind.Win32Application,
-                new AppIconDescriptor(),
-                target),
+            new DockIconBinding(itemKind, icon, target),
             new AppLaunchDescriptor
             {
                 Kind = AppLaunchKind.Executable,
