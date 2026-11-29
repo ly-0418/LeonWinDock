@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Text;
+using LeonWinDock.Core.Apps;
 using LeonWinDock.Core.Diagnostics;
 using LeonWinDock.Dock;
 using LeonWinDock.Platform.Windows.Apps;
@@ -27,6 +28,7 @@ internal static class Program
         using var log = new FileLogSink(ReadOptionValue(args, "--log-file"));
         DockConfigurationCoordinator? configurationCoordinator = null;
         WindowsAppIconProvider? iconProvider = null;
+        WindowsAppLauncher? launcher = null;
         DockModule? dock = null;
         NativeWindowHost? diagnosticWindow = null;
         var diagnosticMode = HasOption(args, "--diagnostic-dpi");
@@ -97,15 +99,20 @@ internal static class Program
                 return StartupFailureExitCode;
             }
 
-            // Shell 是唯一 provider 的所有者；Dock 只消费 Core 契约，不负责 provider 生命周期。
+            // Shell 是唯一 provider 与 launcher 的所有者；Dock 只消费 Core 契约。
             iconProvider = new WindowsAppIconProvider();
+            var appLauncher = new WindowsAppLauncher();
+            launcher = appLauncher;
+            var prototypes = ShellIconBindings.CreatePrototypeItems();
+            var bindings = prototypes.Select(item => item.Binding).ToArray();
             dock = new DockModule(
                 new DockOptions { WindowTitle = "LeonWinDock Dock 原型（右键面板退出）" },
                 log,
                 iconProvider,
-                ShellIconBindings.CreatePrototype());
+                bindings);
 
-            dock.ItemInvoked += (_, e) => log.Write(LogLevel.Information, LogCategory, $"Dock 项目被点击：{e.Index}（{e.Item.Id}）。");
+            // async void 只用于 UI 事件入口；所有异常必须在这里被捕获，不能逃逸到消息循环。
+            dock.ItemInvoked += (_, e) => OnDockItemInvoked(log, appLauncher, prototypes, e);
 
             // 原型阶段没有菜单与设置入口：在面板上点击右键即关闭 Dock 并退出进程。
             dock.ContextMenuRequested += (_, _) => dock.RequestClose();
@@ -156,7 +163,7 @@ internal static class Program
         }
         finally
         {
-            // 顺序固定：先结束 Dock 对 provider 的使用，再异步释放 provider，最后释放配置协调器。
+            // 顺序固定：先结束 Dock，再等待 launcher 当前启动 job，再异步释放图标 provider，最后释放配置协调器。
             if (diagnosticWindow is not null)
             {
                 try
@@ -178,6 +185,19 @@ internal static class Program
                 catch (Exception exception)
                 {
                     log.Write(LogLevel.Error, LogCategory, $"Dock 关闭失败：{exception}");
+                }
+            }
+
+            if (launcher is not null)
+            {
+                try
+                {
+                    // 先停止新请求并等待当前启动 job；不终止已经启动的用户应用。
+                    launcher.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                }
+                catch (Exception exception)
+                {
+                    log.Write(LogLevel.Error, LogCategory, $"Launcher 关闭失败：{exception}");
                 }
             }
 
@@ -207,6 +227,71 @@ internal static class Program
             }
         }
     }
+
+    private static async void OnDockItemInvoked(
+        ILogSink log,
+        WindowsAppLauncher launcher,
+        IReadOnlyList<ShellIconBindings.ShellIconPrototypeItem> prototypes,
+        DockItemInvokedEventArgs e)
+    {
+        try
+        {
+            var descriptor = ShellIconBindings.ResolveLaunch(prototypes, e.Index);
+            if (descriptor is null)
+            {
+                log.Write(
+                    LogLevel.Debug,
+                    LogCategory,
+                    $"Dock 项目 {e.Index} 没有启动描述，按原型 v1 规则忽略。");
+                return;
+            }
+
+            var result = await launcher
+                .LaunchAsync(descriptor, CancellationToken.None)
+                .ConfigureAwait(false);
+
+            switch (result.Status)
+            {
+                case AppLaunchStatus.Started:
+                    log.Write(
+                        LogLevel.Information,
+                        LogCategory,
+                        $"Dock 项目 {e.Index} 已启动：Kind={descriptor.Kind}，PID={DescribePid(result.ProcessId)}。");
+                    break;
+
+                case AppLaunchStatus.Unsupported:
+                    log.Write(
+                        LogLevel.Debug,
+                        LogCategory,
+                        $"Dock 项目 {e.Index} 的启动方式当前不支持：{result.Failure?.Message ?? "无说明"}。");
+                    break;
+
+                case AppLaunchStatus.Failed:
+                    log.Write(
+                        LogLevel.Warning,
+                        LogCategory,
+                        $"Dock 项目 {e.Index} 启动失败：Kind={result.Failure?.Kind ?? AppLaunchFailureKind.Unknown}，"
+                        + $"Message={result.Failure?.Message ?? "无说明"}。");
+                    break;
+            }
+        }
+        catch (OperationCanceledException exception)
+        {
+            log.Write(LogLevel.Debug, LogCategory, $"Dock 启动请求被取消：{exception.Message}。");
+        }
+        catch (Exception exception)
+        {
+            // 稳定日志只保留异常类型；完整异常仅进调试级别，避免把路径/参数写进告警。
+            log.Write(
+                LogLevel.Error,
+                LogCategory,
+                $"Dock 启动处理失败：{exception.GetType().Name}，HRESULT=0x{exception.HResult:X8}。");
+            log.Write(LogLevel.Debug, LogCategory, $"Dock 启动处理完整异常：{exception}");
+        }
+    }
+
+    private static string DescribePid(int? processId)
+        => processId?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "null";
 
     private static void LogConfigurationState(ILogSink log, ShellConfigurationState state)
     {
