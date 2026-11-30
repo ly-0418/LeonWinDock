@@ -11,7 +11,11 @@ internal static class ShellIconBindings
 {
     internal sealed record ShellIconPrototypeItem(
         DockIconBinding Binding,
-        AppLaunchDescriptor Launch);
+        AppLaunchDescriptor Launch)
+    {
+        /// <summary>展示名称，供诊断与后续 DockItem 映射；不参与图标绑定。</summary>
+        public string Title { get; init; } = string.Empty;
+    }
 
     internal static IReadOnlyList<DockIconBinding> CreatePrototype()
         => CreatePrototypeItems()
@@ -30,7 +34,11 @@ internal static class ShellIconBindings
                 @"%LOCALAPPDATA%\Microsoft\WindowsApps\mspaint.exe",
                 "Microsoft.Paint_8wekyb3d8bbwe!App"),
             CreateWin32Item(@"%SystemRoot%\explorer.exe"),
-            CreateWin32Item(@"%SystemRoot%\System32\cmd.exe"),
+            CreatePackageItem(
+                @"%LOCALAPPDATA%\Microsoft\WindowsApps\wt.exe",
+                "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App",
+                title: "终端",
+                arguments: ["-p", "PowerShell"]),
         ];
     }
 
@@ -42,7 +50,11 @@ internal static class ShellIconBindings
     private static ShellIconPrototypeItem CreateWin32Item(string target) =>
         CreateItem(target, AppItemKind.Win32Application, new AppIconDescriptor());
 
-    private static ShellIconPrototypeItem CreatePackageItem(string target, string aumid) =>
+    private static ShellIconPrototypeItem CreatePackageItem(
+        string target,
+        string aumid,
+        string title = "",
+        IReadOnlyList<string>? arguments = null) =>
         CreateItem(
             target,
             AppItemKind.PackagedApplication,
@@ -50,19 +62,26 @@ internal static class ShellIconBindings
             {
                 Kind = AppIconSourceKind.PackagedApplication,
                 Reference = aumid,
-            });
+            },
+            title,
+            arguments);
 
     private static ShellIconPrototypeItem CreateItem(
         string target,
         AppItemKind itemKind,
-        AppIconDescriptor icon) =>
+        AppIconDescriptor icon,
+        string title = "",
+        IReadOnlyList<string>? arguments = null) =>
         new(
             new DockIconBinding(itemKind, icon, target),
             new AppLaunchDescriptor
             {
                 Kind = AppLaunchKind.Executable,
                 Target = target,
-                Arguments = [],
+                Arguments = arguments ?? [],
                 WorkingDirectory = null,
-            });
+            })
+        {
+            Title = title,
+        };
 }

@@ -6,6 +6,9 @@ namespace LeonWinDock.Shell.Tests;
 
 public sealed class ShellIconBindingsTests
 {
+    private const string TerminalTarget = @"%LOCALAPPDATA%\Microsoft\WindowsApps\wt.exe";
+    private const string TerminalAumid = "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App";
+
     [Fact]
     public void PrototypeBindingsUseDistinctRealLaunchTargets()
     {
@@ -24,15 +27,16 @@ public sealed class ShellIconBindingsTests
         Assert.Equal(AppIconSourceKind.PackagedApplication, paint.Icon.Kind);
         Assert.Equal("Microsoft.Paint_8wekyb3d8bbwe!App", paint.Icon.Reference);
 
-        Assert.All(
-            bindings.Where(binding => binding.LaunchTarget.Contains("explorer.exe", StringComparison.OrdinalIgnoreCase)
-                || binding.LaunchTarget.Contains("cmd.exe", StringComparison.OrdinalIgnoreCase)),
-            binding =>
-            {
-                Assert.Equal(AppItemKind.Win32Application, binding.ItemKind);
-                Assert.Equal(AppIconSourceKind.Automatic, binding.Icon.Kind);
-                Assert.Null(binding.Icon.Reference);
-            });
+        var explorer = bindings.Single(binding => binding.LaunchTarget == @"%SystemRoot%\explorer.exe");
+        Assert.Equal(AppItemKind.Win32Application, explorer.ItemKind);
+        Assert.Equal(AppIconSourceKind.Automatic, explorer.Icon.Kind);
+        Assert.Null(explorer.Icon.Reference);
+
+        var terminal = bindings.Single(binding => binding.LaunchTarget == TerminalTarget);
+        Assert.Equal(AppItemKind.PackagedApplication, terminal.ItemKind);
+        Assert.Equal(AppIconSourceKind.PackagedApplication, terminal.Icon.Kind);
+        Assert.Equal(TerminalAumid, terminal.Icon.Reference);
+        Assert.DoesNotContain(bindings, binding => binding.LaunchTarget.Contains("cmd.exe", StringComparison.OrdinalIgnoreCase));
 
         Assert.All(bindings, binding => Assert.False(string.IsNullOrWhiteSpace(binding.LaunchTarget)));
     }
@@ -48,9 +52,19 @@ public sealed class ShellIconBindingsTests
         {
             Assert.Equal(item.Binding.LaunchTarget, item.Launch.Target);
             Assert.Equal(AppLaunchKind.Executable, item.Launch.Kind);
-            Assert.Empty(item.Launch.Arguments);
             Assert.Null(item.Launch.WorkingDirectory);
         });
+
+        var terminal = prototypes.Single(item => item.Binding.LaunchTarget == TerminalTarget);
+        Assert.Equal("终端", terminal.Title);
+        Assert.Collection(
+            terminal.Launch.Arguments,
+            argument => Assert.Equal("-p", argument),
+            argument => Assert.Equal("PowerShell", argument));
+
+        Assert.All(
+            prototypes.Where(item => item.Binding.LaunchTarget != TerminalTarget),
+            item => Assert.Empty(item.Launch.Arguments));
     }
 
     [Theory]
@@ -70,13 +84,35 @@ public sealed class ShellIconBindingsTests
         var prototypes = ShellIconBindings.CreatePrototypeItems();
         var notepad = prototypes.Single(item => item.Binding.LaunchTarget == @"%SystemRoot%\System32\notepad.exe");
         var paint = prototypes.Single(item => item.Binding.LaunchTarget == @"%LOCALAPPDATA%\Microsoft\WindowsApps\mspaint.exe");
+        var terminal = prototypes.Single(item => item.Binding.LaunchTarget == TerminalTarget);
 
         Assert.Equal(AppLaunchKind.Executable, notepad.Launch.Kind);
         Assert.Equal(@"%SystemRoot%\System32\notepad.exe", notepad.Launch.Target);
         Assert.Equal(AppLaunchKind.Executable, paint.Launch.Kind);
         Assert.Equal(@"%LOCALAPPDATA%\Microsoft\WindowsApps\mspaint.exe", paint.Launch.Target);
+        Assert.Equal(AppLaunchKind.Executable, terminal.Launch.Kind);
+        Assert.Equal(TerminalTarget, terminal.Launch.Target);
         Assert.NotEqual(notepad.Binding.Icon.Reference, notepad.Launch.Target);
         Assert.NotEqual(paint.Binding.Icon.Reference, paint.Launch.Target);
+        Assert.NotEqual(terminal.Binding.Icon.Reference, terminal.Launch.Target);
+    }
+
+    [Fact]
+    public void TerminalItemUsesWindowsTerminalPackageLogoAndPowerShellProfile()
+    {
+        var terminal = ShellIconBindings.CreatePrototypeItems()
+            .Single(item => item.Binding.LaunchTarget == TerminalTarget);
+
+        Assert.Equal("终端", terminal.Title);
+        Assert.Equal(AppItemKind.PackagedApplication, terminal.Binding.ItemKind);
+        Assert.Equal(AppIconSourceKind.PackagedApplication, terminal.Binding.Icon.Kind);
+        Assert.Equal(TerminalAumid, terminal.Binding.Icon.Reference);
+        Assert.Equal(AppLaunchKind.Executable, terminal.Launch.Kind);
+        Assert.Equal(TerminalTarget, terminal.Launch.Target);
+        Assert.Collection(
+            terminal.Launch.Arguments,
+            argument => Assert.Equal("-p", argument),
+            argument => Assert.Equal("PowerShell", argument));
     }
 
     [Fact]
